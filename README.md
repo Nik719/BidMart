@@ -1,213 +1,98 @@
-# Product-Bidding-Mart
+# BidMart
 
-A modern e-commerce platform for product bidding, buying, and donating, built with Angular and Firebase.
+A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for free and keep 100% of the price. Buyers negotiate in the app, pay safely, and every order is picked up, quality-checked against the listing, delivered to the door and covered by a 3-day guarantee. BidMart never holds stock.
 
-## Project Idea
-
-Product-Bidding-Mart is an innovative e-commerce platform that allows users to bid on, buy, and donate products. The platform is designed to provide a seamless and secure experience for both buyers and sellers, with real-time updates and robust user management features.
+> **Status:** v2 front-end prototype (Bengaluru pilot). All data is demo data stored in the browser; no real payments, SMS or KYC. The Node.js API is the next milestone (see [API plan](#api-plan)).
 
 ## Features
 
-### 🔐 Secure Authentication
+**Buying**
+- Browse and search with category chips, area, price, condition and "Free protection" filters; boosted listings are lifted (max 3 per page)
+- Product page with category details, seller card (rating, sales, reply time, verified badge), per-category quality-check list, seller reviews, report button, similar items
+- Make an offer, counter-offer, accept or decline inside chat; phone numbers, emails and links are masked automatically
+- Checkout with price breakdown (5% buyer protection, min ₹49 / max ₹999, plus ₹99 delivery), points (up to 50% of the fee), wallet balance and UPI / RuPay credit card on UPI / cards / net banking (simulated gateway)
 
-- User registration and login
-- Social login integration (Google, Facebook)
-- Role-based access control (Buyer/Seller)
+**Managed order flow**
+`placed → pickup scheduled → picked up → quality check → out for delivery → delivered → completed`
+- Seller picks a pickup slot; ops runs a category checklist; a failed check refunds the buyer in full
+- 3-day guarantee: the buyer taps "All good" or requests a return (significantly different from the listing); returns are collected, checked and refunded
+- Free cancellation before pickup; 30% cancellation fee after pickup (min ₹200, max ₹4,000)
+- The seller is paid only when the guarantee ends; then both sides earn points and the buyer can review
 
-### 🛍️ Product Management
+**Selling**
+- One-time verification (mock KYC), photo upload with "no contact details on photos" rule, category-specific detail fields
+- 3 free listings a month, then a ₹19 deposit refunded when the item sells
+- Option to cover the buyer's fee for a "Free protection" tag; live payout preview
+- My listings with status, new-offer counts and 7-day boosts paid with points
 
-- Create and list products
-- Detailed product views
-- Real-time bidding system
-- Product categories and search
+**Account**
+- Phone OTP login (demo code `123456`), delivery address, payout account
+- Closed wallet for refunds (no top-ups or withdrawals)
+- Points ledger with 6-month expiry: 50 per completed sale (each side), 100 per NGO-confirmed donation, 50 for the first listing, 20 per review
+- Donations to verified NGOs with a listed → assigned → collected → confirmed tracker
+- Ops console: listing review queue and order pipeline
+- Hindi / English toggle, mobile-first layout with bottom navigation, lazy-loaded routes
 
-### 💰 Bidding System
+## Try the full flow
 
-- Real-time bid updates
-- Bid history tracking
-- Automatic bid validation
-- Minimum bid increments
+1. Log in with any 10-digit mobile number and code `123456`.
+2. Open an item → **Buy now** → pay (test mode).
+3. On the order page, use the **Demo shortcut** card to move it through pickup, quality check and delivery.
+4. Tap **All good** to pay the seller, or **Request return** to see the refund path.
+5. In **Account → Demo controls**, switch to a seller (to accept offers, schedule pickups) or the **Ops team** (to approve listings).
 
-### 🛒 Buying and Donating
+## Tech
 
-- Direct purchase options
-- Product donation feature
-- Donation tracking and history
+| Area | Choice |
+|---|---|
+| UI | React 19, TypeScript, Vite, Tailwind CSS v4, lucide-react icons |
+| Routing | React Router (lazy-loaded routes) |
+| i18n | i18next (English, Hindi) |
+| State | React context store (`apps/web/src/store/AppStore.tsx`) persisted to `localStorage`; every action maps to a future API endpoint |
+| Business rules | `apps/web/src/lib/rules.ts`: fees, limits, points, contact masking (to be shared with the backend) |
+| Hosting | Static build; `public/_redirects` for SPA routing on Cloudflare Pages or Netlify |
 
-### 👥 User Dashboard
-
-- Personal profile management
-- Active bids tracking
-- Product listings management
-- Transaction history
-- Donation history
-
-## Tech Stack
-
-- **Frontend Framework:** Angular 17
-- **UI Components:** Angular Material
-- **State Management:** NgRx
-- **Authentication:** Firebase Auth
-- **Database:** Firebase Firestore
-- **Storage:** Firebase Storage
-- **Styling:** SCSS with BEM methodology
-
-## Prerequisites
-
-1. Node.js (v18 or higher)
-2. npm (v9 or higher)
-3. Angular CLI (v17 or higher)
-4. Firebase account and project
-
-## Installation
-
-1. Clone the repository:
-
-```bash
-git clone https://github.com/Nik719/Product-Bidding-Mart.git
-cd Product-Bidding-Mart
+```
+apps/
+  web/            React front end
+    src/
+      components/ Layout, ListingCard, OrderTimeline, Trust, ui
+      data/       demo users, listings, reviews, NGOs, quality-check lists
+      lib/        rules (fees, points, masking), formatting, categories
+      pages/      Home, Browse, ItemDetail, Checkout, Orders, OrderDetail,
+                  Chats, Sell, MyListings, Account, WalletPoints, Donate, Ops …
+      store/      AppStore (state + actions)
 ```
 
-2. Install dependencies:
+## Run locally
 
 ```bash
 npm install
+npm run dev        # http://localhost:5173
+npm run build      # type-check + production build
 ```
 
-3. Configure Firebase:
-   - Create a new Firebase project
-   - Enable Authentication and Firestore
-   - Copy your Firebase configuration
-   - Create a `.env` file in the root directory with your Firebase config
+Requires Node 20+.
 
-4. Start the development server:
+## API plan
 
-```bash
-ng serve
-```
+Next milestone: `apps/api` (Node + Express + TypeScript, MongoDB, Redis/BullMQ, Socket.IO).
 
-The application will be available at `http://localhost:5200`
+| Front-end action | Endpoint |
+|---|---|
+| `login` | `POST /auth/otp`, `POST /auth/verify` |
+| `createListing`, `moderateListing`, `boostListing` | `POST /listings`, `PATCH /admin/listings/:id`, `POST /listings/:id/boost` |
+| `startThread`, `sendMessage`, `makeOffer`, `respondOffer` | `POST /threads`, `POST /threads/:id/messages`, `POST /threads/:id/offers`, `PATCH /offers/:id` (Socket.IO for live updates) |
+| `placeOrder` | `POST /orders` (payment gateway order with held settlement) |
+| `schedulePickup`, `markPickedUp`, `submitQc`, `markOutForDelivery`, `markDelivered` | `PATCH /orders/:id/status` (role-checked) |
+| `confirmReceived`, `requestReturn`, `cancelOrder` | `POST /orders/:id/confirm`, `/return`, `/cancel` |
+| guarantee expiry → seller payout | BullMQ job 72 h after delivery |
+| wallet, points, donations | `GET /me/wallet`, `GET /me/points`, `POST /donations` |
 
-## Project Structure
+## Previous version
 
-```
-src/
-├── app/
-│   ├── core/           # Core services, guards, interceptors
-│   ├── features/       # Feature modules
-│   │   ├── auth/      # Authentication
-│   │   ├── products/  # Product management
-│   │   ├── dashboard/ # User dashboard
-│   │   ├── favorites/ # Favorites management
-│   │   └── search/    # Advanced search
-│   ├── shared/        # Shared components, pipes, directives
-│   └── store/         # NgRx store configuration
-├── assets/            # Static assets
-└── environments/      # Environment configurations
-```
-
-## Development
-
-- Run unit tests:
-
-```bash
-ng test
-```
-
-- Run end-to-end tests:
-
-```bash
-ng e2e
-```
-
-- Build for production:
-
-```bash
-ng build --configuration production
-```
-
-## Deployment
-
-The application is deployed using GitHub Pages:
-
-1. Ensure the `index.html` file is in the root directory (`src/index.html`).
-
-2. Install the `angular-cli-ghpages` package if you haven't already:
-
-```bash
-npm install -g angular-cli-ghpages
-```
-
-3. Build the application:
-
-```bash
-ng build --configuration production --base-href /Product-Bidding-Mart/
-```
-
-4. Deploy to GitHub Pages:
-
-```bash
-npx angular-cli-ghpages --dir=dist/product-bidding-mart
-```
-
-The application will be available at: [https://Nik719.github.io/Product-Bidding-Mart/](https://Nik719.github.io/Product-Bidding-Mart/)
-
-## Pushing to GitHub
-
-1. Initialize a new Git repository:
-
-```bash
-git init
-```
-
-2. Add all files to the repository:
-
-```bash
-git add .
-```
-
-3. Commit the changes:
-
-```bash
-git commit -m "Initial commit"
-```
-
-4. Add the remote repository:
-
-```bash
-git remote add origin https://github.com/Nik719/Product-Bidding-Mart.git
-```
-
-5. Push the changes to GitHub:
-
-```bash
-git push -u origin main
-```
-
-If you encounter a non-fast-forward error, use the following command to force push:
-
-```bash
-git push -u origin main --force
-```
-
-## Contributing
-
-1. Fork the repository
-
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-
-5. Open a Pull Request
+The original Angular + Express version is in the `main` branch history.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- Angular team for the amazing framework
-- Firebase team for the backend services
-- Material Design team for the UI components
+See [LICENSE](LICENSE).
