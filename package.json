@@ -1,3 +1,13 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:34a2d60e6cbca62ca39ba48680e1174f97b091ae53d8b5a87877b57e9e4cd185
-size 1461
+{
+  "name": "bidmart",
+  "private": true,
+  "version": "2.0.0",
+  "description": "BidMart: managed C2C marketplace for pre-owned goods (React + Vite front end; Node API next)",
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w apps/web",
+    "build": "npm run build -w apps/web",
+    "lint": "npm run lint -w apps/web",
+    "preview": "npm run preview -w apps/web"
+  }
+}
