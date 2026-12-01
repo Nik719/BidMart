@@ -6,48 +6,68 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
 import { isBoosted, ListingCard } from '../components/ListingCard'
 import { PaymentLogos, TrustStrip } from '../components/Trust'
-import { Badge, Button, Card, EmptyState, inputCls, Row, Sheet } from '../components/ui'
-import { QC_CHECKLIST } from '../data/mock'
+import { Badge, Button, Card, EmptyState, ErrorState, FormError, inputCls, Loading, Row, Sheet } from '../components/ui'
+import { api } from '../lib/api'
 import { categoryMeta, CONDITIONS } from '../lib/categories'
 import { rupees, timeAgo } from '../lib/format'
 import { RULES, protectionFee } from '../lib/rules'
 import { useStore } from '../store/AppStore'
+import { useResource } from '../lib/useResource'
 
 export default function ItemDetail() {
   const { id = '' } = useParams()
   const { t } = useTranslation()
   const nav = useNavigate()
-  const { state, listing, user, me, startThread, makeOffer, agreedPrice } = useStore()
-  const l = listing(id)
+  const { loggedIn, me, cities } = useStore()
+  // Refetch when the user signs in: the item page then includes their chat and agreed price.
+  const item = useResource(() => api.listing(id), [id, me?.id])
+  const l = item.data
+  const similarRes = useResource(l ? () => api.browse({ city: l.city!, category: l.category, exclude: l.id, limit: 4 }) : null, [l?.id])
+  const reviewsRes = useResource(l ? () => api.reviews(l.sellerId) : null, [l?.sellerId])
   const [photo, setPhoto] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
   const [offerOpen, setOfferOpen] = useState(false)
   const [offer, setOffer] = useState('')
   const [reported, setReported] = useState(false)
   const [shared, setShared] = useState(false)
 
+  if (item.loading) return <Loading />
+  if (item.error && item.error.status !== 404) return <ErrorState message={item.error.message} retry={item.reload} />
   if (!l) return <EmptyState icon={<Eye className="h-10 w-10" />} title="This item isn’t available" action={<Link to="/browse"><Button>Browse items</Button></Link>} />
 
-  const seller = user(l.sellerId)
-  const sellerReviews = state.reviews.filter((r) => r.sellerId === l.sellerId)
-  const mine = l.sellerId === me.id
-  const agreed = agreedPrice(l.id)
+  const seller = l.seller
+  const sellerReviews = reviewsRes.data?.items ?? []
+  const mine = l.sellerId === me?.id
+  const agreed = l.agreedPrice
+  const cityName = cities.find((c) => c.id === l.city)?.name ?? ''
   const price = agreed ?? l.price
   const fee = l.sellerCoversFee ? 0 : protectionFee(price)
   const meta = categoryMeta(l.category)
-  const checks = QC_CHECKLIST[l.category] ?? QC_CHECKLIST.other
-  const similar = state.listings.filter((x) => x.category === l.category && x.id !== l.id && x.status === 'live').slice(0, 4)
+  const checks = l.qcChecklist
+  const similar = similarRes.data?.items ?? []
   const photoCount = Math.max(1, l.photos.length)
   const available = l.status === 'live'
-  const requireLogin = (fn: () => void) => () => (state.loggedIn ? fn() : nav(`/login?next=/item/${l.id}`))
+  const requireLogin = (fn: () => void) => () => (loggedIn ? fn() : nav(`/login?next=/item/${l.id}`))
 
+  /** Opens (or reuses) the chat with the seller, optionally sending an offer first. */
+  const openChat = async (offerAmount?: number) => {
+    setBusy(true)
+    setActionError('')
+    try {
+      const thread = l.myThreadId ? { id: l.myThreadId } : await api.startThread(l.id)
+      if (offerAmount) await api.makeOffer(thread.id, offerAmount)
+      setOfferOpen(false)
+      nav(`/chats/${thread.id}`)
+    } catch (e) {
+      setActionError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   const sendOffer = () => {
     const amount = Number(offer)
-    if (!amount) return
-    const tid = startThread(l.id)
-    // startThread updates state asynchronously; queue the offer after it lands.
-    setTimeout(() => makeOffer(tid, amount), 0)
-    setOfferOpen(false)
-    nav(`/chats/${tid}`)
+    if (amount) void openChat(amount)
   }
   const share = async () => {
     const url = window.location.href
@@ -115,7 +135,7 @@ export default function ItemDetail() {
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-600">
               <span className="flex items-center gap-1">
-                <MapPin className="h-3.5 w-3.5" /> {l.area}, Bengaluru
+                <MapPin className="h-3.5 w-3.5" /> {l.area}{cityName && `, ${cityName}`}
               </span>
               <span>Listed {timeAgo(l.createdAt)}</span>
               <span className="flex items-center gap-1">
@@ -138,9 +158,10 @@ export default function ItemDetail() {
                   {t('common.makeOffer')}
                 </Button>
               </div>
-              <Button variant="ghost" className="w-full" onClick={requireLogin(() => nav(`/chats/${startThread(l.id)}`))}>
+              <Button variant="ghost" className="w-full" disabled={busy} onClick={requireLogin(() => void openChat())}>
                 <MessageCircle className="h-4 w-4" /> {t('common.chat')}
               </Button>
+              {!offerOpen && <FormError error={actionError} />}
               <PaymentLogos />
             </Card>
           )}
@@ -238,7 +259,7 @@ export default function ItemDetail() {
                       ))}
                     </span>
                     <span className="text-xs text-stone-500">
-                      {user(r.buyerId)?.name ?? 'Buyer'} · verified purchase · {timeAgo(r.at)}
+                      {typeof r.buyerId === 'object' ? r.buyerId.name : 'Buyer'} · verified purchase · {timeAgo(r.createdAt)}
                     </span>
                   </div>
                   <p>{r.text}</p>
@@ -279,8 +300,12 @@ export default function ItemDetail() {
           })}
         </div>
         <input inputMode="numeric" className={inputCls} placeholder="Your offer in ₹" value={offer} onChange={(e) => setOffer(e.target.value.replace(/\D/g, ''))} aria-label="Offer amount" />
-        <Button className="mt-4 w-full" size="lg" disabled={!offer || Number(offer) >= l.price * 2} onClick={sendOffer}>
-          Send offer
+        {Number(offer) > l.price && <p className="mt-2 text-xs text-red-600">An offer can’t be above the listed price.</p>}
+        <div className="mt-2">
+          <FormError error={actionError} />
+        </div>
+        <Button className="mt-4 w-full" size="lg" disabled={!offer || Number(offer) > l.price || busy} onClick={sendOffer}>
+          {busy ? 'Sending…' : 'Send offer'}
         </Button>
       </Sheet>
     </div>

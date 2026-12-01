@@ -3,18 +3,17 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { CONDITIONS } from '../lib/categories'
 import { rupees, timeAgo } from '../lib/format'
-import { useStore } from '../store/AppStore'
+import type { ApiListing } from '../lib/api'
 import type { Listing } from '../types'
 import { ItemImage } from './ItemImage'
 
-export function isBoosted(l: Listing) {
+export function isBoosted(l: Pick<Listing, 'boostedUntil'>) {
   return !!l.boostedUntil && new Date(l.boostedUntil) > new Date()
 }
 
-export function ListingCard({ listing }: { listing: Listing }) {
+export function ListingCard({ listing }: { listing: ApiListing }) {
   const { t } = useTranslation()
-  const { user } = useStore()
-  const seller = user(listing.sellerId)
+  const seller = listing.seller
   return (
     <Link to={`/item/${listing.id}`} className="group block overflow-hidden rounded-2xl border border-stone-200 bg-white transition hover:shadow-md">
       <div className="relative">

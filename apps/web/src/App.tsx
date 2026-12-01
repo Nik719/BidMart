@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from './components/Layout'
+import { Loading } from './components/ui'
 import Browse from './pages/Browse'
 import Home from './pages/Home'
 import ItemDetail from './pages/ItemDetail'
@@ -24,9 +25,10 @@ const Donate = lazy(() => import('./pages/Donate'))
 const Ops = lazy(() => import('./pages/Ops'))
 
 function RequireLogin({ children }: { children: ReactNode }) {
-  const { state } = useStore()
+  const { ready, loggedIn } = useStore()
   const loc = useLocation()
-  if (!state.loggedIn) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname)}`} replace />
+  if (!ready) return <Loading />
+  if (!loggedIn) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   return <>{children}</>
 }
 
@@ -36,7 +38,7 @@ export default function App() {
   return (
     <AppStoreProvider>
       <BrowserRouter>
-        <Suspense fallback={<p className="p-8 text-center text-sm text-stone-500">Loading…</p>}>
+        <Suspense fallback={<Loading />}>
           <Routes>
             <Route element={<Layout />}>
               <Route index element={<Home />} />

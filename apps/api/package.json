@@ -1,0 +1,43 @@
+{
+  "name": "@bidmart/api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "BidMart REST + Socket.IO API (Express, MongoDB, BullMQ)",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "build": "tsc --noEmit && tsup",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "seed": "tsx --env-file-if-exists=.env src/seed/seed.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^26.6.11",
+    "@types/supertest": "^7.2.1",
+    "socket.io-client": "^4.8.4",
+    "supertest": "^7.3.2",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@bidmart/shared": "*",
+    "bullmq": "^6.7.10",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
+    "ioredis": "^6.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.7"
+  }
+}

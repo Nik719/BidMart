@@ -1,51 +1,62 @@
 import clsx from 'clsx'
-import { CreditCard, Landmark, Loader2, Lock, MapPin, Smartphone, Wallet } from 'lucide-react'
+import { Loader2, Lock, MapPin, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
-import { Button, Card, EmptyState, inputCls, PageTitle, Row, Sheet } from '../components/ui'
+import { Button, Card, EmptyState, ErrorState, FormError, inputCls, Loading, PageTitle, Row, Sheet } from '../components/ui'
+import { api } from '../lib/api'
+import { PAY_METHODS as METHODS } from '../lib/payments'
+import { useResource } from '../lib/useResource'
 import { rupees } from '../lib/format'
 import { RULES, cancellationFee, maxPointsForFee, pointsToRupees, protectionFee } from '../lib/rules'
 import { useStore } from '../store/AppStore'
 
-const METHODS = [
-  { id: 'upi', label: 'UPI', sub: 'Any UPI app', icon: Smartphone },
-  { id: 'rupay_cc', label: 'RuPay credit card on UPI', sub: 'Pay with your credit card through UPI', icon: CreditCard },
-  { id: 'card', label: 'Debit / credit card', sub: 'Visa, Mastercard, RuPay', icon: CreditCard },
-  { id: 'netbanking', label: 'Net banking', sub: 'All major banks', icon: Landmark },
-]
-
 export default function Checkout() {
   const { id = '' } = useParams()
   const nav = useNavigate()
-  const { listing, me, pointsBalance, walletBalance, agreedPrice, placeOrder, setAddress } = useStore()
-  const l = listing(id)
+  const { me, refreshMe, cities } = useStore()
+  const res = useResource(() => api.listing(id), [id])
+  const l = res.data
   const [method, setMethod] = useState('upi')
   const [usePts, setUsePts] = useState(false)
   const [useWal, setUseWal] = useState(false)
-  const [address, setAddr] = useState(me.address ?? '')
-  const [editAddr, setEditAddr] = useState(!me.address)
+  const [address, setAddr] = useState(me?.address ?? '')
+  const [editAddr, setEditAddr] = useState(!me?.address)
   const [paying, setPaying] = useState(false)
   const [agree, setAgree] = useState(false)
+  const [error, setError] = useState('')
 
-  if (!l || l.status !== 'live')
+  if (res.loading) return <Loading />
+  if (res.error && res.error.status !== 404) return <ErrorState message={res.error.message} retry={res.reload} />
+  if (!l || l.status !== 'live' || l.sellerId === me?.id)
     return <EmptyState icon={<Lock className="h-10 w-10" />} title="This item can’t be bought right now" action={<Link to="/browse"><Button>Browse items</Button></Link>} />
 
-  const price = agreedPrice(l.id) ?? l.price
+  // Shown for the buyer's information; the API recomputes every amount and never trusts these.
+  const pointsBalance = me?.pointsBalance ?? 0
+  const walletBalance = me?.walletBalance ?? 0
+  const cityName = cities.find((c) => c.id === l.city)?.name ?? 'the city'
+  const price = l.agreedPrice ?? l.price
   const fee = l.sellerCoversFee ? 0 : protectionFee(price)
-  const points = usePts ? maxPointsForFee(fee, pointsBalance()) : 0
+  const points = usePts ? maxPointsForFee(fee, pointsBalance) : 0
   const pointsOff = pointsToRupees(points)
   const beforeWallet = price + fee + RULES.deliveryFee - pointsOff
-  const wallet = useWal ? Math.min(walletBalance(), beforeWallet) : 0
+  const wallet = useWal ? Math.min(walletBalance, beforeWallet) : 0
   const total = beforeWallet - wallet
 
-  const pay = () => {
+  const pay = async () => {
     setPaying(true)
-    setTimeout(() => {
-      if (address !== me.address) setAddress(address)
-      const orderId = placeOrder(l.id, { price, usePoints: points, useWallet: wallet, payMethod: METHODS.find((m) => m.id === method)!.label, address })
-      nav(`/orders/${orderId}?new=1`, { replace: true })
-    }, 1200)
+    setError('')
+    try {
+      const addr = address.trim()
+      const order = await api.placeOrder({ listingId: l.id, usePoints: points, useWallet: wallet, payMethod: method, address: addr })
+      // Remember a new address for next time; the order already has it.
+      if (addr !== me?.address) await api.updateMe({ address: addr }).catch(() => undefined)
+      await refreshMe().catch(() => undefined)
+      nav(`/orders/${order.id}?new=1`, { replace: true })
+    } catch (e) {
+      setError((e as Error).message)
+      setPaying(false)
+    }
   }
 
   return (
@@ -56,7 +67,7 @@ export default function Checkout() {
           <ItemImage listing={l} className="h-20 w-20 shrink-0 rounded-xl" />
           <div>
             <p className="font-semibold">{l.title}</p>
-            <p className="text-sm text-stone-600">Sold by {l.area} seller · picked up and checked by BidMart</p>
+            <p className="text-sm text-stone-600">Sold by {l.seller?.name ?? `${l.area} seller`} · picked up and checked by BidMart</p>
             <p className="mt-1 font-bold">{rupees(price)}</p>
           </div>
         </Card>
@@ -77,22 +88,22 @@ export default function Checkout() {
           ) : (
             <p className="text-sm text-stone-700">{address}</p>
           )}
-          <p className="mt-2 text-xs text-stone-500">Delivery in 2–3 days within Bengaluru.</p>
+          <p className="mt-2 text-xs text-stone-500">Delivery in 2–3 days within {cityName}.</p>
         </Card>
 
         <Card className="space-y-2">
           <p className="font-semibold">Save with points and wallet</p>
-          <label className={clsx('flex items-center justify-between gap-3 text-sm', (fee === 0 || pointsBalance() < 10) && 'opacity-50')}>
+          <label className={clsx('flex items-center justify-between gap-3 text-sm', (fee === 0 || pointsBalance < 10) && 'opacity-50')}>
             <span>
-              Use points on the protection fee <span className="text-stone-500">({pointsBalance()} available, up to 50% of the fee)</span>
+              Use points on the protection fee <span className="text-stone-500">({pointsBalance} available, up to 50% of the fee)</span>
             </span>
-            <input type="checkbox" disabled={fee === 0 || pointsBalance() < 10} checked={usePts} onChange={(e) => setUsePts(e.target.checked)} className="h-5 w-5 accent-brand-700" />
+            <input type="checkbox" disabled={fee === 0 || pointsBalance < 10} checked={usePts} onChange={(e) => setUsePts(e.target.checked)} className="h-5 w-5 accent-brand-700" />
           </label>
-          <label className={clsx('flex items-center justify-between gap-3 text-sm', walletBalance() <= 0 && 'opacity-50')}>
+          <label className={clsx('flex items-center justify-between gap-3 text-sm', walletBalance <= 0 && 'opacity-50')}>
             <span className="flex items-center gap-1.5">
-              <Wallet className="h-4 w-4" /> Use wallet balance <span className="text-stone-500">({rupees(walletBalance())})</span>
+              <Wallet className="h-4 w-4" /> Use wallet balance <span className="text-stone-500">({rupees(walletBalance)})</span>
             </span>
-            <input type="checkbox" disabled={walletBalance() <= 0} checked={useWal} onChange={(e) => setUseWal(e.target.checked)} className="h-5 w-5 accent-brand-700" />
+            <input type="checkbox" disabled={walletBalance <= 0} checked={useWal} onChange={(e) => setUseWal(e.target.checked)} className="h-5 w-5 accent-brand-700" />
           </label>
         </Card>
 
@@ -128,10 +139,11 @@ export default function Checkout() {
           </span>
         </label>
 
-        <Button size="lg" className="w-full" disabled={!agree || address.trim().length < 10} onClick={pay}>
+        <FormError error={error} />
+        <Button size="lg" className="w-full" disabled={!agree || address.trim().length < 10 || paying} onClick={() => void pay()}>
           <Lock className="h-4 w-4" /> Pay {rupees(total)}
         </Button>
-        <p className="text-center text-xs text-stone-500">Prototype: no real payment is made.</p>
+        <p className="text-center text-xs text-stone-500">Test mode: no real payment is made.</p>
       </div>
 
       <Sheet open={paying} onClose={() => undefined} title="Processing payment">

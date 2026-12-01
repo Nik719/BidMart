@@ -4,15 +4,22 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
-import { Button, EmptyState, inputCls, PageTitle, Sheet } from '../components/ui'
+import { Button, EmptyState, ErrorState, FormError, inputCls, Loading, PageTitle, Sheet } from '../components/ui'
+import { api, withAt } from '../lib/api'
+import type { ApiMessage } from '../lib/api'
 import { rupees, timeAgo } from '../lib/format'
-import { useStore } from '../store/AppStore'
+import { useResource } from '../lib/useResource'
+import { useOnReconnect, useSocketEvent, useStore } from '../store/AppStore'
 
 export function ChatList() {
-  const { state, me, listing, user } = useStore()
-  const threads = state.threads
-    .filter((t) => t.buyerId === me.id || t.sellerId === me.id)
-    .sort((a, b) => +new Date(b.messages.at(-1)?.at ?? 0) - +new Date(a.messages.at(-1)?.at ?? 0))
+  const { me } = useStore()
+  // Sorted by latest message on the server. Any change to one of my chats refetches the list.
+  const res = useResource(() => api.threads(), [])
+  useSocketEvent('thread:updated', () => void res.reload())
+  useOnReconnect(() => void res.reload())
+  const threads = res.data?.items ?? []
+  if (res.loading) return <Loading />
+  if (res.error) return <ErrorState message={res.error.message} retry={res.reload} />
   return (
     <div className="mx-auto max-w-2xl">
       <PageTitle title="Chats" subtitle="Ask questions and agree a price here. Phone numbers and links are hidden to keep everyone safe." />
@@ -21,9 +28,9 @@ export function ChatList() {
       ) : (
         <ul className="divide-y divide-stone-200 overflow-hidden rounded-2xl border border-stone-200 bg-white">
           {threads.map((t) => {
-            const l = listing(t.listingId)
-            const other = user(t.buyerId === me.id ? t.sellerId : t.buyerId)
-            const last = t.messages.at(-1)
+            const l = t.listing
+            const other = t.buyerId === me?.id ? t.seller : t.buyer
+            const last = t.lastMessage
             return (
               <li key={t.id}>
                 <Link to={`/chats/${t.id}`} className="flex items-center gap-3 p-3 hover:bg-stone-50">
@@ -36,7 +43,7 @@ export function ChatList() {
                       {last ? (last.kind === 'offer' ? `Offer: ${rupees(last.offer!.amount)}` : last.text) : 'Say hello'}
                     </p>
                   </div>
-                  {last && <span className="shrink-0 text-xs text-stone-400">{timeAgo(last.at)}</span>}
+                  {last && <span className="shrink-0 text-xs text-stone-400">{timeAgo(last.createdAt)}</span>}
                 </Link>
               </li>
             )
@@ -52,9 +59,12 @@ const QUICK = ['Is it still available?', 'Any scratches or dents?', 'Is the bill
 export function ChatThread() {
   const { id = '' } = useParams()
   const nav = useNavigate()
-  const { state, me, listing, user, sendMessage, makeOffer, respondOffer } = useStore()
-  const t = state.threads.find((x) => x.id === id)
+  const { me, socket } = useStore()
+  const res = useResource(() => api.thread(id), [id])
+  const t = res.data
   const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
   const [warn, setWarn] = useState(false)
   const [counterFor, setCounterFor] = useState<string | null>(null)
   const [counter, setCounter] = useState('')
@@ -62,23 +72,81 @@ export function ChatThread() {
   const [offer, setOffer] = useState('')
   const list = useRef<HTMLDivElement>(null)
 
+  // Live: join this chat's room (again after every reconnect) and merge incoming messages.
+  useEffect(() => {
+    if (!socket) return
+    const join = () => socket.emit('thread:join', id)
+    join()
+    socket.on('connect', join)
+    return () => {
+      socket.off('connect', join)
+      socket.emit('thread:leave', id)
+    }
+  }, [socket, id])
+  const merge = (incoming: ApiMessage[]) =>
+    res.setData((prev) => {
+      if (!prev) return prev
+      const messages = [...(prev.messages ?? [])]
+      for (const m of incoming) {
+        const i = messages.findIndex((x) => x.id === m.id)
+        if (i >= 0) messages[i] = m
+        else messages.push(m)
+      }
+      return { ...prev, messages }
+    })
+  useSocketEvent<ApiMessage>('message', (m) => {
+    if (m.threadId !== id) return
+    merge([m])
+    // Offers and system lines can change other messages (an older offer becomes "countered") or the
+    // agreed price, so fetch the thread again for those.
+    if (m.kind !== 'text') void res.reload()
+  })
+  useOnReconnect(() => void res.reload())
+
+  const messages = (t?.messages ?? []).map(withAt)
   // Scroll only the message list, not the whole page, so the thread header stays visible.
   useEffect(() => {
     const el = list.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [t?.messages.length])
+  }, [messages.length])
 
+  if (res.loading) return <Loading />
+  if (res.error && res.error.status !== 404) return <ErrorState message={res.error.message} retry={res.reload} />
   if (!t) return <EmptyState icon={<MessageCircle className="h-10 w-10" />} title="Chat not found" action={<Link to="/chats"><Button>All chats</Button></Link>} />
-  const l = listing(t.listingId)
-  const isBuyer = t.buyerId === me.id
-  const other = user(isBuyer ? t.sellerId : t.buyerId)
+  const l = t.listing
+  const isBuyer = t.buyerId === me?.id
+  const other = isBuyer ? t.seller : t.buyer
+
+  /** Runs an action; on success refetches nothing (the socket or the response updates the list). */
+  const act = async (fn: () => Promise<void>) => {
+    setSending(true)
+    setError('')
+    try {
+      await fn()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSending(false)
+    }
+  }
+  const send = (body: string) =>
+    act(async () => {
+      const r = await api.sendMessage(t.id, body)
+      merge([r.message])
+      setWarn(r.masked)
+    })
+  const offerAction = (fn: () => Promise<unknown>) =>
+    act(async () => {
+      await fn()
+      await res.reload()
+    })
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (!text.trim()) return
-    const res = sendMessage(t.id, text.trim())
-    setWarn(res.masked)
+    const body = text.trim()
+    if (!body || sending) return
     setText('')
+    void send(body)
   }
 
   return (
@@ -107,14 +175,14 @@ export function ChatThread() {
         <p className="mx-auto flex max-w-sm items-start gap-2 rounded-xl bg-stone-100 p-2.5 text-xs text-stone-600">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" /> Keep all talk and payment in the app. Phone numbers, emails and links are hidden automatically.
         </p>
-        {t.messages.map((m) => {
+        {messages.map((m) => {
           if (m.kind === 'system')
             return (
               <p key={m.id} className="mx-auto max-w-sm rounded-xl bg-brand-50 p-2.5 text-center text-xs text-brand-900">
                 {m.text}
               </p>
             )
-          const mineMsg = m.from === me.id
+          const mineMsg = m.from === me?.id
           if (m.kind === 'offer' && m.offer) {
             const canRespond = !mineMsg && m.offer.status === 'pending'
             return (
@@ -127,13 +195,13 @@ export function ChatThread() {
                   <p className="text-xs capitalize text-stone-500">{m.offer.status}</p>
                   {canRespond && (
                     <div className="mt-2 grid grid-cols-3 gap-1.5">
-                      <Button size="sm" onClick={() => respondOffer(t.id, m.id, 'accepted')}>
+                      <Button size="sm" disabled={sending || l?.status !== 'live'} onClick={() => void offerAction(() => api.respondOffer(m.id, 'accept'))}>
                         Accept
                       </Button>
-                      <Button size="sm" variant="secondary" onClick={() => setCounterFor(m.id)}>
+                      <Button size="sm" variant="secondary" disabled={sending || l?.status !== 'live'} onClick={() => setCounterFor(m.id)}>
                         Counter
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => respondOffer(t.id, m.id, 'declined')}>
+                      <Button size="sm" variant="ghost" disabled={sending} onClick={() => void offerAction(() => api.respondOffer(m.id, 'decline'))}>
                         Decline
                       </Button>
                     </div>
@@ -153,28 +221,33 @@ export function ChatThread() {
         })}
       </div>
 
+      {error && (
+        <div className="mb-2">
+          <FormError error={error} />
+        </div>
+      )}
       {warn && (
         <p className="mb-2 flex items-center gap-1.5 rounded-lg bg-accent-100 p-2 text-xs text-accent-700">
           <ShieldAlert className="h-4 w-4" /> Contact details were hidden. Deals outside the app aren’t covered by the guarantee.
         </p>
       )}
-      {t.messages.length === 0 && (
+      {messages.length === 0 && (
         <div className="scrollbar-none mb-2 flex gap-2 overflow-x-auto">
           {QUICK.map((q) => (
-            <button key={q} onClick={() => sendMessage(t.id, q)} className="shrink-0 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs">
+            <button key={q} disabled={sending} onClick={() => void send(q)} className="shrink-0 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs">
               {q}
             </button>
           ))}
         </div>
       )}
       <form onSubmit={submit} className="flex gap-2 border-t border-stone-200 pt-3">
-        {isBuyer && (
+        {isBuyer && l?.status === 'live' && (
           <Button type="button" variant="secondary" onClick={() => setOfferOpen(true)} aria-label="Make an offer">
             <Tag className="h-4 w-4" />
           </Button>
         )}
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" className={inputCls} aria-label="Message" />
-        <Button type="submit" aria-label="Send">
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" maxLength={1000} className={inputCls} aria-label="Message" />
+        <Button type="submit" aria-label="Send" disabled={sending || !text.trim()}>
           <Send className="h-4 w-4" />
         </Button>
       </form>
@@ -183,11 +256,12 @@ export function ChatThread() {
         <input inputMode="numeric" className={inputCls} placeholder="Your price in ₹" value={counter} onChange={(e) => setCounter(e.target.value.replace(/\D/g, ''))} aria-label="Counter amount" />
         <Button
           className="mt-4 w-full"
-          disabled={!counter}
+          disabled={!counter || (!!l && Number(counter) > l.price) || sending}
           onClick={() => {
-            respondOffer(t.id, counterFor!, Number(counter))
+            const offerId = counterFor!
             setCounterFor(null)
             setCounter('')
+            void offerAction(() => api.respondOffer(offerId, Number(counter)))
           }}
         >
           Send counter-offer
@@ -197,11 +271,11 @@ export function ChatThread() {
         <input inputMode="numeric" className={inputCls} placeholder="Your offer in ₹" value={offer} onChange={(e) => setOffer(e.target.value.replace(/\D/g, ''))} aria-label="Offer amount" />
         <Button
           className="mt-4 w-full"
-          disabled={!offer}
+          disabled={!offer || (!!l && Number(offer) > l.price) || sending}
           onClick={() => {
-            makeOffer(t.id, Number(offer))
             setOfferOpen(false)
             setOffer('')
+            void offerAction(() => api.makeOffer(t.id, Number(offer)))
           }}
         >
           Send offer

@@ -1,0 +1,11 @@
+{
+  "name": "@bidmart/shared",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Business rules, domain types and the order state machine shared by the BidMart web app and API",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  }
+}

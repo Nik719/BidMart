@@ -4,16 +4,18 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
 import { STATUS_LABEL } from '../components/OrderTimeline'
-import { Badge, Button, EmptyState, PageTitle } from '../components/ui'
+import { Badge, Button, EmptyState, ErrorState, Loading, PageTitle } from '../components/ui'
+import { api } from '../lib/api'
 import { rupees, timeAgo } from '../lib/format'
-import { useStore } from '../store/AppStore'
+import { useResource } from '../lib/useResource'
+import { useOnReconnect, useSocketEvent } from '../store/AppStore'
 
 export default function Orders() {
-  const { state, me, listing } = useStore()
   const [tab, setTab] = useState<'bought' | 'sold'>('bought')
-  const orders = state.orders
-    .filter((o) => (tab === 'bought' ? o.buyerId === me.id : o.sellerId === me.id))
-    .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
+  const res = useResource(() => api.myOrders(tab === 'bought' ? 'buyer' : 'seller'), [tab])
+  useSocketEvent('order:updated', () => void res.reload())
+  useOnReconnect(() => void res.reload())
+  const orders = res.data?.items ?? []
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -25,7 +27,11 @@ export default function Orders() {
           </button>
         ))}
       </div>
-      {orders.length === 0 ? (
+      {res.loading ? (
+        <Loading />
+      ) : res.error ? (
+        <ErrorState message={res.error.message} retry={res.reload} />
+      ) : orders.length === 0 ? (
         <EmptyState
           icon={<Package className="h-10 w-10" />}
           title={tab === 'bought' ? 'No orders yet' : 'No sales yet'}
@@ -35,7 +41,7 @@ export default function Orders() {
       ) : (
         <ul className="space-y-3">
           {orders.map((o) => {
-            const l = listing(o.listingId)
+            const l = o.listing
             return (
               <li key={o.id}>
                 <Link to={`/orders/${o.id}`} className="flex gap-3 rounded-2xl border border-stone-200 bg-white p-3 hover:shadow-sm">

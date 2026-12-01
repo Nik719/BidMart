@@ -27,6 +27,22 @@ const en = {
     categories: 'Categories',
     fresh: 'Fresh in your area',
     how: 'How BidMart works',
+    liveIn: 'Now live in {{count}} cities · 0% seller commission',
+  },
+  city: {
+    pick: 'Choose your city',
+    pickText: 'You see items, sellers and NGOs in this city. Delivery is within the city.',
+    search: 'Search your city',
+    change: 'Change city',
+    none: 'No city matches. More cities are coming soon.',
+    failed: 'Couldn’t load cities. Check your connection.',
+    in: 'in {{city}}',
+    all: 'All of {{city}}',
+  },
+  state: {
+    loading: 'Loading…',
+    retry: 'Try again',
+    error: 'Something went wrong',
   },
 }
 
@@ -56,6 +72,22 @@ const hi: typeof en = {
     categories: 'श्रेणियाँ',
     fresh: 'आपके इलाके में नया',
     how: 'BidMart कैसे काम करता है',
+    liveIn: 'अब {{count}} शहरों में · बेचने वाले से 0% कमीशन',
+  },
+  city: {
+    pick: 'अपना शहर चुनें',
+    pickText: 'आपको इसी शहर का सामान, विक्रेता और NGO दिखेंगे। डिलीवरी शहर के अंदर होती है।',
+    search: 'अपना शहर खोजें',
+    change: 'शहर बदलें',
+    none: 'कोई शहर नहीं मिला। और शहर जल्द आ रहे हैं।',
+    failed: 'शहर लोड नहीं हो सके। इंटरनेट जाँचें।',
+    in: '{{city}} में',
+    all: 'पूरा {{city}}',
+  },
+  state: {
+    loading: 'लोड हो रहा है…',
+    retry: 'फिर से कोशिश करें',
+    error: 'कुछ गड़बड़ हो गई',
   },
 }
 

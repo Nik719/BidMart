@@ -4,10 +4,14 @@ import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
 import { OrderTimeline, STATUS_LABEL } from '../components/OrderTimeline'
-import { Badge, Button, Card, EmptyState, inputCls, PageTitle, Row, Sheet } from '../components/ui'
+import { Badge, Button, Card, EmptyState, ErrorState, FormError, inputCls, Loading, PageTitle, Row, Sheet } from '../components/ui'
+import { api } from '../lib/api'
+import type { ApiOrder } from '../lib/api'
+import { payMethodLabel } from '../lib/payments'
+import { useResource } from '../lib/useResource'
 import { hoursLeft, rupees, shortDate } from '../lib/format'
 import { RULES, cancellationFee, pointsToRupees } from '../lib/rules'
-import { useStore } from '../store/AppStore'
+import { useOnReconnect, useSocketEvent, useStore } from '../store/AppStore'
 import type { QcCheck, Review } from '../types'
 
 const RETURN_REASONS = ['Item is damaged or not working', 'Different model, storage or specs', 'Missing parts or accessories', 'Condition much worse than the photos']
@@ -25,9 +29,15 @@ function nextSlots() {
 export default function OrderDetail() {
   const { id = '' } = useParams()
   const [params] = useSearchParams()
-  const store = useStore()
-  const { state, me, listing, user } = store
-  const o = state.orders.find((x) => x.id === id)
+  const { me, refreshMe } = useStore()
+  const res = useResource(() => api.order(id), [id])
+  const o = res.data
+  useSocketEvent<{ orderId: string }>('order:updated', (e) => e.orderId === id && void res.reload())
+  useOnReconnect(() => void res.reload())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [rejectOpen, setRejectOpen] = useState(false)
+  const [rejectNote, setRejectNote] = useState('')
   const [slot, setSlot] = useState('')
   const [returnOpen, setReturnOpen] = useState(false)
   const [reason, setReason] = useState(RETURN_REASONS[0])
@@ -39,32 +49,51 @@ export default function OrderDetail() {
   const [match, setMatch] = useState<Review['match']>('yes')
   const [text, setText] = useState('')
 
+  if (res.loading) return <Loading />
+  if (res.error && res.error.status !== 404) return <ErrorState message={res.error.message} retry={res.reload} />
   if (!o) return <EmptyState icon={<XCircle className="h-10 w-10" />} title="Order not found" action={<Link to="/orders"><Button>My orders</Button></Link>} />
-  const l = listing(o.listingId)
-  const isBuyer = o.buyerId === me.id
-  const isSeller = o.sellerId === me.id
-  const isOps = !!me.isAdmin
+  const l = o.listing
+  const isBuyer = o.buyerId === me?.id
+  const isSeller = o.sellerId === me?.id
+  // Ops may act on orders in their own cities; admins everywhere. The API enforces the same rule.
+  const isOps = !!me && (me.roles.includes('admin') || (me.roles.includes('ops') && me.opsCities.includes(o.city ?? '')))
+
+  /** Runs an order action, shows the updated order, and refreshes wallet/points (refunds, payouts). */
+  const act = async (fn: () => Promise<ApiOrder | unknown>) => {
+    setBusy(true)
+    setError('')
+    try {
+      await fn()
+      await res.reload()
+      void refreshMe().catch(() => undefined)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const setStatus = (input: Parameters<typeof api.setOrderStatus>[1]) => act(() => api.setOrderStatus(o.id, input))
   const total = o.price + o.protectionFee + o.deliveryFee - pointsToRupees(o.pointsUsed)
   const windowLeft = o.deliveredAt ? hoursLeft(o.deliveredAt, RULES.guaranteeDays * 24) : 0
   const canCancel = isBuyer && ['placed', 'pickup_scheduled', 'picked_up', 'qc_passed'].includes(o.status)
   const cancelFee = ['picked_up', 'qc_passed', 'out_for_delivery'].includes(o.status) ? cancellationFee(o.price) : 0
 
-  // Ops actions advance the managed flow. In the demo they are also offered to everyone, clearly labelled.
+  // Ops actions advance the managed flow (pickup, quality check, delivery, returns).
   const opsStep: { label: string; run: () => void } | null =
     o.status === 'pickup_scheduled'
-      ? { label: 'Mark picked up', run: () => store.markPickedUp(o.id) }
+      ? { label: 'Mark picked up', run: () => void setStatus({ status: 'picked_up' }) }
       : o.status === 'picked_up'
         ? { label: 'Run quality check', run: () => { setQc(o.qc ?? []); setQcOpen(true) } }
         : o.status === 'qc_passed'
-          ? { label: 'Send out for delivery', run: () => store.markOutForDelivery(o.id) }
+          ? { label: 'Send out for delivery', run: () => void setStatus({ status: 'out_for_delivery' }) }
           : o.status === 'out_for_delivery'
-            ? { label: 'Mark delivered', run: () => store.markDelivered(o.id) }
+            ? { label: 'Mark delivered', run: () => void setStatus({ status: 'delivered' }) }
             : o.status === 'return_requested'
-              ? { label: 'Collect return', run: () => store.markReturnPickedUp(o.id) }
+              ? { label: 'Collect return', run: () => void setStatus({ status: 'return_picked_up' }) }
               : o.status === 'return_picked_up'
-                ? { label: 'Approve return & refund', run: () => store.refundReturn(o.id) }
+                ? { label: 'Approve return & refund', run: () => void setStatus({ status: 'refunded' }) }
                 : o.status === 'placed' && !isSeller
-                  ? { label: 'Seller schedules pickup (demo)', run: () => store.schedulePickup(o.id, nextSlots()[0]) }
+                  ? { label: 'Schedule pickup for the seller', run: () => void setStatus({ status: 'pickup_scheduled', slot: nextSlots()[0] }) }
                   : null
 
   return (
@@ -89,7 +118,7 @@ export default function OrderDetail() {
                   {l.title}
                 </Link>
                 <p className="text-sm text-stone-600">
-                  {isBuyer ? `Seller: ${user(o.sellerId)?.name}` : `Buyer: ${user(o.buyerId)?.name}`}
+                  {isBuyer ? `Seller: ${o.seller?.name ?? ''}` : `Buyer: ${o.buyer?.name ?? ''}`}
                 </p>
               </div>
             </Card>
@@ -106,19 +135,19 @@ export default function OrderDetail() {
                   <option key={s}>{s}</option>
                 ))}
               </select>
-              {!me.bankAdded && (
+              {!me?.bankAdded && (
                 <p className="text-sm text-accent-700">
                   Add your bank account to receive {rupees(o.price)}. <Link to="/account" className="font-semibold underline">Add now</Link>
                 </p>
               )}
-              <Button disabled={!slot} onClick={() => store.schedulePickup(o.id, slot)}>
+              <Button disabled={!slot || busy} onClick={() => void setStatus({ status: 'pickup_scheduled', slot })}>
                 Confirm pickup slot
               </Button>
             </Card>
           )}
           {isSeller && ['pickup_scheduled', 'picked_up', 'qc_passed', 'out_for_delivery', 'delivered'].includes(o.status) && (
             <Card className="text-sm">
-              You’ll receive <strong>{rupees(o.price)}</strong> (0% commission) {o.status === 'delivered' ? `in about ${windowLeft} h, when the buyer’s guarantee ends` : 'after delivery and the 3-day guarantee'}.
+              You’ll receive <strong>{rupees(o.feePaidBySeller ? o.price - o.protectionFee : o.price)}</strong> (0% commission{o.feePaidBySeller ? ', after the buyer protection you chose to cover' : ''}) {o.status === 'delivered' ? `in about ${windowLeft} h, when the buyer’s guarantee ends` : 'after delivery and the 3-day guarantee'}.
             </Card>
           )}
           {isBuyer && o.status === 'delivered' && (
@@ -128,7 +157,7 @@ export default function OrderDetail() {
                 You have <strong>{windowLeft} h</strong> left in your {RULES.guaranteeDays}-day guarantee. If the item is significantly different from the listing, request a return.
               </p>
               <div className="grid grid-cols-2 gap-2">
-                <Button onClick={() => store.confirmReceived(o.id)}>
+                <Button disabled={busy} onClick={() => void act(() => api.confirmReceived(o.id))}>
                   <CheckCircle2 className="h-4 w-4" /> All good
                 </Button>
                 <Button variant="secondary" onClick={() => setReturnOpen(true)}>
@@ -175,12 +204,13 @@ export default function OrderDetail() {
             {o.cancellationFee ? <Row label="Cancellation fee" value={rupees(o.cancellationFee)} /> : null}
             <Row strong label="Paid" value={rupees(total)} />
             <p className="mt-2 text-xs text-stone-500">
-              {o.payMethod} · deliver to: {o.address}
+              {payMethodLabel(o.payMethod)} · deliver to: {o.address}
             </p>
           </Card>
 
+          <FormError error={error} />
           {canCancel && (
-            <Button variant="danger" className="w-full" onClick={() => setCancelOpen(true)}>
+            <Button variant="danger" className="w-full" disabled={busy} onClick={() => setCancelOpen(true)}>
               Cancel order
             </Button>
           )}
@@ -191,17 +221,22 @@ export default function OrderDetail() {
             <p className="mb-3 font-semibold">Tracking</p>
             <OrderTimeline order={o} />
           </Card>
-          {opsStep && (isOps || isBuyer || isSeller) && (
+          {opsStep && isOps && (
             <Card className="border-dashed bg-stone-50">
               <p className="mb-1 flex items-center gap-1.5 text-sm font-semibold">
-                <Wrench className="h-4 w-4" /> {isOps ? 'Ops action' : 'Demo shortcut'}
+                <Wrench className="h-4 w-4" /> Ops action
               </p>
-              <p className="mb-3 text-xs text-stone-500">
-                {isOps ? 'Advance this order in the managed flow.' : 'In the real app our pickup and delivery team does this step. Use it to walk through the flow.'}
-              </p>
-              <Button variant="secondary" size="sm" onClick={opsStep.run}>
-                {opsStep.label}
-              </Button>
+              <p className="mb-3 text-xs text-stone-500">Advance this order in the managed flow.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" size="sm" disabled={busy} onClick={opsStep.run}>
+                  {opsStep.label}
+                </Button>
+                {o.status === 'return_picked_up' && (
+                  <Button variant="danger" size="sm" disabled={busy} onClick={() => setRejectOpen(true)}>
+                    Reject return
+                  </Button>
+                )}
+              </div>
             </Card>
           )}
         </div>
@@ -219,9 +254,10 @@ export default function OrderDetail() {
         <p className="mt-3 text-xs text-stone-500">Changed your mind? Returns for a change of mind aren’t covered.</p>
         <Button
           className="mt-4 w-full"
+          disabled={busy}
           onClick={() => {
-            store.requestReturn(o.id, reason)
             setReturnOpen(false)
+            void act(() => api.requestReturn(o.id, reason))
           }}
         >
           Submit return request
@@ -240,9 +276,10 @@ export default function OrderDetail() {
           </Button>
           <Button
             variant="danger"
+            disabled={busy}
             onClick={() => {
-              store.cancelOrder(o.id)
               setCancelOpen(false)
+              void act(() => api.cancelOrder(o.id))
             }}
           >
             Cancel order
@@ -272,9 +309,10 @@ export default function OrderDetail() {
         </ul>
         <Button
           className="mt-4 w-full"
+          disabled={busy}
           onClick={() => {
-            store.submitQc(o.id, qc)
             setQcOpen(false)
+            void setStatus({ status: 'qc', checks: qc })
           }}
         >
           Submit report
@@ -300,13 +338,28 @@ export default function OrderDetail() {
         <textarea className={inputCls} rows={3} placeholder="What should other buyers know?" value={text} onChange={(e) => setText(e.target.value)} aria-label="Review text" />
         <Button
           className="mt-4 w-full"
-          disabled={text.trim().length < 5}
+          disabled={text.trim().length < 5 || busy}
           onClick={() => {
-            store.addReview(o.id, stars, match, text)
             setReviewOpen(false)
+            void act(() => api.addReview(o.id, { stars, match, text: text.trim() }))
           }}
         >
           Post review (+{RULES.points.review} points)
+        </Button>
+      </Sheet>
+      <Sheet open={rejectOpen} onClose={() => setRejectOpen(false)} title="Reject return">
+        <p className="mb-3 text-sm text-stone-600">The item matched the listing after inspection. The seller is paid and the item goes back to the buyer. Say why; the buyer sees this note.</p>
+        <textarea className={inputCls} rows={3} value={rejectNote} onChange={(e) => setRejectNote(e.target.value)} aria-label="Reason" />
+        <Button
+          variant="danger"
+          className="mt-4 w-full"
+          disabled={rejectNote.trim().length < 3 || busy}
+          onClick={() => {
+            setRejectOpen(false)
+            void setStatus({ status: 'return_rejected', note: rejectNote.trim() })
+          }}
+        >
+          Reject return
         </Button>
       </Sheet>
     </div>
