@@ -1,7 +1,8 @@
 import clsx from 'clsx'
-import { X } from 'lucide-react'
+import { AlertTriangle, Loader2, X } from 'lucide-react'
 import { useEffect } from 'react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'accent' | 'danger'
 
@@ -119,5 +120,37 @@ export function Row({ label, value, strong }: { label: ReactNode; value: ReactNo
       <span className={strong ? '' : 'text-stone-600'}>{label}</span>
       <span>{value}</span>
     </div>
+  )
+}
+
+export function Loading({ label }: { label?: string }) {
+  const { t } = useTranslation()
+  return (
+    <p className="flex items-center justify-center gap-2 p-8 text-sm text-stone-500" role="status">
+      <Loader2 className="h-4 w-4 animate-spin" /> {label ?? t('state.loading')}
+    </p>
+  )
+}
+
+/** Shown when a page's data failed to load; `retry` refetches. */
+export function ErrorState({ message, retry }: { message?: string; retry?: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <EmptyState
+      icon={<AlertTriangle className="h-10 w-10" />}
+      title={t('state.error')}
+      text={message}
+      action={retry && <Button variant="secondary" onClick={retry}>{t('state.retry')}</Button>}
+    />
+  )
+}
+
+/** Inline error under a form or button. */
+export function FormError({ error }: { error?: string }) {
+  if (!error) return null
+  return (
+    <p className="text-sm text-red-600" role="alert">
+      {error}
+    </p>
   )
 }

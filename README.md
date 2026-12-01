@@ -2,7 +2,7 @@
 
 A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for free and keep 100% of the price. Buyers negotiate in the app, pay safely, and every order is picked up, quality-checked against the listing, delivered to the door and covered by a 3-day guarantee. BidMart never holds stock.
 
-> **Status:** v2 front-end prototype (Bengaluru pilot). All data is demo data stored in the browser; no real payments, SMS or KYC. The Node.js API is the next milestone (see [API plan](#api-plan)).
+> **Status:** the web app runs on the API (`apps/api`, multi-city): OTP login, a city picker for the 20 launch cities, listings with photo upload, live chat and offers over Socket.IO, managed orders, wallet, points, donations and the ops console. Payments, SMS and KYC are still simulated behind interfaces. See [apps/api/README.md](apps/api/README.md).
 
 ## Features
 
@@ -48,46 +48,43 @@ A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for
 | UI | React 19, TypeScript, Vite, Tailwind CSS v4, lucide-react icons |
 | Routing | React Router (lazy-loaded routes) |
 | i18n | i18next (English, Hindi) |
-| State | React context store (`apps/web/src/store/AppStore.tsx`) persisted to `localStorage`; every action maps to a future API endpoint |
-| Business rules | `apps/web/src/lib/rules.ts`: fees, limits, points, contact masking (to be shared with the backend) |
+| Data | Typed API client (`apps/web/src/lib/api.ts`); session, city and the Socket.IO connection in `store/AppStore.tsx`; each page loads its own data |
+| Business rules | `packages/shared`: fees, limits, points, contact masking, order state machine; used by both the web app and the API |
+| API | Express 5, TypeScript, MongoDB (Mongoose, transactions), BullMQ on Redis, Socket.IO, zod; see `apps/api/README.md` |
 | Hosting | Static build; `public/_redirects` for SPA routing on Cloudflare Pages or Netlify |
 
 ```
+packages/
+  shared/         business rules, QC checklists, order state machine, domain types (used by web and api)
 apps/
+  api/            Express + MongoDB + BullMQ + Socket.IO API (see apps/api/README.md)
   web/            React front end
     src/
       components/ Layout, ListingCard, OrderTimeline, Trust, ui
-      data/       demo users, listings, reviews, NGOs, quality-check lists
-      lib/        rules (fees, points, masking), formatting, categories
+      lib/        API client, socket, photo resize/upload, rules, formatting, categories
       pages/      Home, Browse, ItemDetail, Checkout, Orders, OrderDetail,
                   Chats, Sell, MyListings, Account, WalletPoints, Donate, Ops …
-      store/      AppStore (state + actions)
+      store/      AppStore (session, city, live updates)
 ```
 
 ## Run locally
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
-npm run build      # type-check + production build
+cp apps/api/.env.example apps/api/.env
+npm run seed -- --demo   # 20 cities + demo accounts (needs MongoDB, see apps/api/README.md)
+npm run dev:api          # API on http://localhost:4000
+npm run dev              # web on http://localhost:5173 (proxies /api to the API)
+npm run build            # type-check + production build (web and api)
+npm test                 # API tests
 ```
 
-Requires Node 20+.
+Requires Node 20+. Sign in with a demo number (buyer `9000000001`, seller `9000000002`, ops `9000000005`) and code `123456`;
+the login page lists them in development. In production set `VITE_API_URL` for the web build (see `apps/web/.env.example`).
 
-## API plan
+## API
 
-Next milestone: `apps/api` (Node + Express + TypeScript, MongoDB, Redis/BullMQ, Socket.IO).
-
-| Front-end action | Endpoint |
-|---|---|
-| `login` | `POST /auth/otp`, `POST /auth/verify` |
-| `createListing`, `moderateListing`, `boostListing` | `POST /listings`, `PATCH /admin/listings/:id`, `POST /listings/:id/boost` |
-| `startThread`, `sendMessage`, `makeOffer`, `respondOffer` | `POST /threads`, `POST /threads/:id/messages`, `POST /threads/:id/offers`, `PATCH /offers/:id` (Socket.IO for live updates) |
-| `placeOrder` | `POST /orders` (payment gateway order with held settlement) |
-| `schedulePickup`, `markPickedUp`, `submitQc`, `markOutForDelivery`, `markDelivered` | `PATCH /orders/:id/status` (role-checked) |
-| `confirmReceived`, `requestReturn`, `cancelOrder` | `POST /orders/:id/confirm`, `/return`, `/cancel` |
-| guarantee expiry → seller payout | BullMQ job 72 h after delivery |
-| wallet, points, donations | `GET /me/wallet`, `GET /me/points`, `POST /donations` |
+Built in `apps/api` following the original plan (Node + Express + TypeScript, MongoDB, Redis/BullMQ, Socket.IO), with every city's data kept separate so the marketplace can launch in all major cities. The full action-to-endpoint table, run steps and design notes are in [apps/api/README.md](apps/api/README.md).
 
 ## Previous version
 

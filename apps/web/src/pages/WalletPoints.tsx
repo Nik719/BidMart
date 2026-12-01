@@ -1,19 +1,22 @@
 import { Coins, Wallet as WalletIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { Button, Card, EmptyState, PageTitle } from '../components/ui'
+import { Button, Card, EmptyState, ErrorState, Loading, PageTitle } from '../components/ui'
+import { api } from '../lib/api'
+import { useResource } from '../lib/useResource'
 import { rupees, shortDate } from '../lib/format'
 import { RULES } from '../lib/rules'
-import { useStore } from '../store/AppStore'
 
 export function WalletPage() {
-  const { state, me, walletBalance } = useStore()
-  const entries = [...(state.wallet[me.id] ?? [])].reverse()
+  const res = useResource(() => api.wallet(), [])
+  const entries = res.data?.entries ?? [] // newest first
+  if (res.loading) return <Loading />
+  if (res.error) return <ErrorState message={res.error.message} retry={res.reload} />
   return (
     <div className="mx-auto max-w-2xl">
       <PageTitle title="Wallet" subtitle="Refunds land here instantly. Use the balance on your next order." />
       <Card className="mb-4 bg-brand-700 text-white">
         <p className="text-sm text-brand-100">Balance</p>
-        <p className="text-3xl font-extrabold">{rupees(walletBalance())}</p>
+        <p className="text-3xl font-extrabold">{rupees(res.data?.balance ?? 0)}</p>
         <p className="mt-2 text-xs text-brand-100">Closed wallet: no top-ups, withdrawals or transfers. The balance never expires; if you close your account it goes back to your last payment method.</p>
       </Card>
       {entries.length === 0 ? (
@@ -24,7 +27,7 @@ export function WalletPage() {
             <li key={e.id} className="flex items-center justify-between gap-3 p-3 text-sm">
               <span>
                 <span className="block">{e.reason}</span>
-                <span className="text-xs text-stone-500">{shortDate(e.at)}</span>
+                <span className="text-xs text-stone-500">{shortDate(e.createdAt)}</span>
               </span>
               <span className={e.amount > 0 ? 'font-semibold text-brand-700' : 'font-semibold'}>
                 {e.amount > 0 ? '+' : '−'}
@@ -39,21 +42,23 @@ export function WalletPage() {
 }
 
 export function PointsPage() {
-  const { state, me, pointsBalance } = useStore()
-  const entries = [...(state.points[me.id] ?? [])].reverse()
-  const soon = (state.points[me.id] ?? []).filter((p) => p.points > 0 && p.expiresAt && new Date(p.expiresAt).getTime() - Date.now() < 30 * 86400_000 && new Date(p.expiresAt) > new Date())
+  const res = useResource(() => api.points(), [])
+  const entries = res.data?.entries ?? [] // newest first
+  const soon = entries.filter((p) => p.points > 0 && p.expiresAt && new Date(p.expiresAt).getTime() - Date.now() < 30 * 86400_000 && new Date(p.expiresAt) > new Date())
   const ways = [
     [`${RULES.points.perSaleEachSide}`, 'each side, for every completed sale'],
     [`${RULES.points.perDonation}`, 'per donation confirmed by an NGO'],
     [`${RULES.points.firstVerifiedListing}`, 'for your first verified listing'],
     [`${RULES.points.review}`, 'for a review after a purchase'],
   ]
+  if (res.loading) return <Loading />
+  if (res.error) return <ErrorState message={res.error.message} retry={res.reload} />
   return (
     <div className="mx-auto max-w-2xl">
       <PageTitle title="Points" subtitle={`Points expire ${RULES.points.expiryMonths} months after you earn them and have no cash value.`} />
       <Card className="mb-4 bg-accent-100">
         <p className="text-sm text-accent-700">Balance</p>
-        <p className="text-3xl font-extrabold">{pointsBalance()} points</p>
+        <p className="text-3xl font-extrabold">{res.data?.balance ?? 0} points</p>
         {soon.length > 0 && <p className="mt-1 text-xs text-accent-700">{soon.reduce((s, p) => s + p.points, 0)} points expire in the next 30 days.</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           <Link to="/selling">
@@ -88,7 +93,7 @@ export function PointsPage() {
                 <span>
                   <span className="block">{e.reason}</span>
                   <span className="text-xs text-stone-500">
-                    {shortDate(e.at)}
+                    {shortDate(e.createdAt)}
                     {e.expiresAt && e.points > 0 && ` · ${expired ? 'expired' : 'expires'} ${new Date(e.expiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`}
                   </span>
                 </span>

@@ -1,7 +1,10 @@
 import clsx from 'clsx'
 import { BadgeCheck, HandHeart } from 'lucide-react'
 import { useState } from 'react'
-import { Badge, Button, Card, Field, inputCls, PageTitle } from '../components/ui'
+import { useTranslation } from 'react-i18next'
+import { Badge, Button, Card, ErrorState, Field, FormError, inputCls, Loading, PageTitle } from '../components/ui'
+import { api } from '../lib/api'
+import { useResource } from '../lib/useResource'
 import { CATEGORIES, categoryMeta } from '../lib/categories'
 import { timeAgo } from '../lib/format'
 import { RULES } from '../lib/rules'
@@ -12,13 +15,33 @@ const STEPS: Donation['status'][] = ['listed', 'assigned', 'collected', 'confirm
 const LABEL: Record<Donation['status'], string> = { listed: 'Listed', assigned: 'NGO assigned', collected: 'Collected', confirmed: 'Confirmed by NGO' }
 
 export default function Donate() {
-  const { state, me, donate, advanceDonation } = useStore()
+  const { t } = useTranslation()
+  const { cityId, city } = useStore()
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState<Category>('books')
-  const ngos = state.ngos.filter((n) => n.accepts.includes(category))
+  const ngoRes = useResource(cityId ? () => api.ngos(cityId) : null, [cityId])
+  const mineRes = useResource(() => api.myDonations(), [])
+  const ngos = (ngoRes.data?.items ?? []).filter((n) => n.accepts.includes(category))
   const [ngoId, setNgoId] = useState('')
-  const mine = state.donations.filter((d) => d.donorId === me.id)
+  const mine = mineRes.data?.items ?? []
   const ngo = ngos.find((n) => n.id === ngoId) ?? ngos[0]
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    if (!ngo) return
+    setBusy(true)
+    setError('')
+    try {
+      const d = await api.donate({ title: title.trim(), category, ngoId: ngo.id })
+      setTitle('')
+      mineRes.setData((prev) => ({ items: [{ ...d, ngoId: { id: ngo.id, name: ngo.name, area: ngo.area } }, ...(prev?.items ?? [])] }))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -37,9 +60,13 @@ export default function Donate() {
           </select>
         </Field>
         <div>
-          <p className="mb-1.5 text-sm font-medium">Choose an NGO</p>
-          {ngos.length === 0 ? (
-            <p className="text-sm text-stone-500">No partner NGO accepts this category yet.</p>
+          <p className="mb-1.5 text-sm font-medium">Choose an NGO {city && <span className="font-normal text-stone-500">{t('city.in', { city: city.name })}</span>}</p>
+          {ngoRes.loading ? (
+            <Loading />
+          ) : ngoRes.error ? (
+            <p className="text-sm text-red-600">{ngoRes.error.message}</p>
+          ) : ngos.length === 0 ? (
+            <p className="text-sm text-stone-500">No partner NGO {city ? t('city.in', { city: city.name }) : ''} accepts this category yet.</p>
           ) : (
             <div className="space-y-2">
               {ngos.map((n) => (
@@ -56,20 +83,18 @@ export default function Donate() {
             </div>
           )}
         </div>
-        <Button
-          className="w-full"
-          disabled={title.trim().length < 3 || !ngo}
-          onClick={() => {
-            donate(title.trim(), category, ngo!.id)
-            setTitle('')
-          }}
-        >
+        <FormError error={error} />
+        <Button className="w-full" disabled={title.trim().length < 3 || !ngo || busy} onClick={() => void submit()}>
           <HandHeart className="h-4 w-4" /> Donate
         </Button>
       </Card>
 
       <h2 className="mb-2 font-bold">Your donations</h2>
-      {mine.length === 0 ? (
+      {mineRes.loading ? (
+        <Loading />
+      ) : mineRes.error ? (
+        <ErrorState message={mineRes.error.message} retry={mineRes.reload} />
+      ) : mine.length === 0 ? (
         <p className="text-sm text-stone-500">Nothing yet. Your first donation is one form away.</p>
       ) : (
         <ul className="space-y-3">
@@ -84,7 +109,7 @@ export default function Donate() {
                     <div className="flex-1">
                       <p className="font-medium">{d.title}</p>
                       <p className="text-xs text-stone-500">
-                        {state.ngos.find((n) => n.id === d.ngoId)?.name} · {timeAgo(d.createdAt)}
+                        {typeof d.ngoId === 'object' ? d.ngoId.name : 'NGO'} · {timeAgo(d.createdAt)}
                       </p>
                     </div>
                     <Badge tone={d.status === 'confirmed' ? 'brand' : 'accent'}>{LABEL[d.status]}</Badge>
@@ -94,11 +119,7 @@ export default function Donate() {
                       <span key={s} className={clsx('h-1.5 flex-1 rounded-full', i <= step ? 'bg-brand-600' : 'bg-stone-200')} />
                     ))}
                   </div>
-                  {d.status !== 'confirmed' && (
-                    <button onClick={() => advanceDonation(d.id)} className="mt-2 text-xs font-semibold text-stone-500 hover:text-brand-700">
-                      Demo: move to “{LABEL[STEPS[step + 1]]}”
-                    </button>
-                  )}
+                  {d.status !== 'confirmed' && <p className="mt-2 text-xs text-stone-500">Next: {LABEL[STEPS[step + 1]]}. Our team arranges pickup with the NGO.</p>}
                   {d.status === 'confirmed' && <p className="mt-2 text-xs text-brand-700">+{RULES.points.perDonation} points added. Thank you!</p>}
                 </Card>
               </li>

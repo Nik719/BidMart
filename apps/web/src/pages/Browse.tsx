@@ -1,10 +1,12 @@
 import clsx from 'clsx'
 import { SearchX, SlidersHorizontal } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { isBoosted, ListingCard } from '../components/ListingCard'
-import { Button, EmptyState, inputCls, PageTitle, Sheet } from '../components/ui'
-import { AREAS } from '../data/mock'
+import { ListingCard } from '../components/ListingCard'
+import { Button, EmptyState, ErrorState, inputCls, Loading, PageTitle, Sheet } from '../components/ui'
+import { api } from '../lib/api'
+import type { ApiListing } from '../lib/api'
 import { CATEGORIES, CONDITIONS } from '../lib/categories'
 import { useStore } from '../store/AppStore'
 import type { Category, Condition } from '../types'
@@ -12,7 +14,8 @@ import type { Category, Condition } from '../types'
 type Sort = 'relevance' | 'newest' | 'price_asc' | 'price_desc'
 
 export default function Browse() {
-  const { state, user } = useStore()
+  const { t } = useTranslation()
+  const { cityId, city } = useStore()
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
   const cat = (params.get('cat') ?? '') as Category | ''
@@ -24,27 +27,50 @@ export default function Browse() {
   const [sort, setSort] = useState<Sort>('relevance')
   const [open, setOpen] = useState(false)
 
-  const results = useMemo(() => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
-    const list = state.listings.filter((l) => {
-      if (l.status !== 'live') return false
-      if (cat && l.category !== cat) return false
-      if (area && l.area !== area) return false
-      if (cond && l.condition !== cond) return false
-      if (min && l.price < Number(min)) return false
-      if (max && l.price > Number(max)) return false
-      if (freeProtection && !l.sellerCoversFee) return false
-      const hay = `${l.title} ${l.description} ${Object.values(l.details).join(' ')}`.toLowerCase()
-      return words.every((w) => hay.includes(w))
-    })
-    // Boosted items lift within results, at most 3 per page (PRD v2 ranking rule).
-    const byDate = (a: (typeof list)[0], b: (typeof list)[0]) => +new Date(b.createdAt) - +new Date(a.createdAt)
-    if (sort === 'price_asc') return [...list].sort((a, b) => a.price - b.price)
-    if (sort === 'price_desc') return [...list].sort((a, b) => b.price - a.price)
-    if (sort === 'newest') return [...list].sort(byDate)
-    const boosted = list.filter(isBoosted).sort(byDate).slice(0, 3)
-    return [...boosted, ...list.filter((l) => !boosted.includes(l)).sort(byDate)]
-  }, [state.listings, q, cat, area, cond, min, max, freeProtection, sort])
+  // Price boxes wait until typing stops before searching again.
+  const [prices, setPrices] = useState({ min: '', max: '' })
+  useEffect(() => {
+    const id = setTimeout(() => setPrices({ min, max }), 400)
+    return () => clearTimeout(id)
+  }, [min, max])
+  useEffect(() => setArea(''), [cityId])
+
+  const [results, setResults] = useState<ApiListing[]>([])
+  const [total, setTotal] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+
+  // Server-side search, filters and ranking (boosted items first in "Recommended"). Page 1 replaces
+  // the results; "Show more" appends the next page.
+  const filterKey = JSON.stringify([cityId, q, cat, area, cond, prices, freeProtection, sort, retry])
+  const [paging, setPaging] = useState({ key: filterKey, page: 1 })
+  const page = paging.key === filterKey ? paging.page : 1
+  useEffect(() => {
+    if (!cityId) return
+    let cancelled = false
+    setLoading(true)
+    setError('')
+    api
+      .browse({
+        city: cityId, q: q || undefined, category: cat, area, condition: cond, sort, page, limit: 24,
+        minPrice: prices.min ? Number(prices.min) : undefined, maxPrice: prices.max ? Number(prices.max) : undefined,
+        freeProtection: freeProtection || undefined,
+      })
+      .then((r) => {
+        if (cancelled) return
+        setResults((prev) => (page === 1 ? r.items : [...prev, ...r.items.filter((x) => !prev.some((p) => p.id === x.id))]))
+        setTotal(r.total)
+        setHasMore(r.hasMore)
+      })
+      .catch((e: Error) => !cancelled && setError(e.message))
+      .finally(() => !cancelled && setLoading(false))
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey, page])
 
   const setCat = (c: Category | '') => {
     const next = new URLSearchParams(params)
@@ -59,8 +85,8 @@ export default function Browse() {
       <div>
         <p className="mb-1.5 text-sm font-medium">Area</p>
         <select value={area} onChange={(e) => setArea(e.target.value)} className={inputCls}>
-          <option value="">All of Bengaluru</option>
-          {AREAS.map((a) => (
+          <option value="">{t('city.all', { city: city?.name ?? '' })}</option>
+          {(city?.areas ?? []).map((a) => (
             <option key={a}>{a}</option>
           ))}
         </select>
@@ -108,7 +134,7 @@ export default function Browse() {
 
   return (
     <div>
-      <PageTitle title={q ? `Results for “${q}”` : cat ? CATEGORIES.find((c) => c.id === cat)?.label ?? 'Browse' : 'Browse'} subtitle={`${results.length} items in Bengaluru`} />
+      <PageTitle title={q ? `Results for “${q}”` : cat ? CATEGORIES.find((c) => c.id === cat)?.label ?? 'Browse' : 'Browse'} subtitle={city ? `${total} items ${t('city.in', { city: city.name })}` : undefined} />
 
       <div className="scrollbar-none -mx-4 mb-4 flex gap-2 overflow-x-auto px-4">
         <button onClick={() => setCat('')} className={clsx('shrink-0 rounded-full border px-3 py-1.5 text-sm', !cat ? 'border-brand-700 bg-brand-700 text-white' : 'border-stone-300 bg-white')}>
@@ -141,7 +167,11 @@ export default function Browse() {
               <option value="price_desc">Price: high to low</option>
             </select>
           </div>
-          {results.length === 0 ? (
+          {error && results.length === 0 ? (
+            <ErrorState message={error} retry={() => setRetry((n) => n + 1)} />
+          ) : loading && page === 1 ? (
+            <Loading />
+          ) : results.length === 0 ? (
             <EmptyState icon={<SearchX className="h-10 w-10" />} title="Nothing matches yet" text="Try another word, remove a filter, or check back soon: new items are listed every day." />
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4">
@@ -150,14 +180,22 @@ export default function Browse() {
               ))}
             </div>
           )}
-          {results.length > 0 && <p className="mt-4 text-center text-xs text-stone-500">Sellers verified: {results.filter((l) => user(l.sellerId)?.kycVerified).length} of {results.length}</p>}
+          {hasMore && results.length > 0 && (
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" disabled={loading} onClick={() => setPaging({ key: filterKey, page: page + 1 })}>
+                {loading ? t('state.loading') : 'Show more'}
+              </Button>
+            </div>
+          )}
+          {error && results.length > 0 && <p className="mt-3 text-center text-sm text-red-600">{error}</p>}
+          {results.length > 0 && <p className="mt-4 text-center text-xs text-stone-500">Sellers verified: {results.filter((l) => l.seller?.kycVerified).length} of {results.length} shown</p>}
         </div>
       </div>
 
       <Sheet open={open} onClose={() => setOpen(false)} title="Filters">
         {filters}
         <Button className="mt-5 w-full" onClick={() => setOpen(false)}>
-          Show {results.length} items
+          Show {total} items
         </Button>
       </Sheet>
     </div>

@@ -10,13 +10,15 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@bidmart/shared": "*",
     "clsx": "^2.1.1",
     "i18next": "^27.2.10",
     "lucide-react": "^1.85.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-i18next": "^18.0.3",
-    "react-router-dom": "^7.18.7"
+    "react-router-dom": "^7.18.7",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

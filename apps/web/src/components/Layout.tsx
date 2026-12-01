@@ -1,11 +1,12 @@
 import clsx from 'clsx'
 import { Home, MessageCircle, PlusCircle, Search, ShieldCheck, User } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { setLanguage } from '../i18n'
 import { useStore } from '../store/AppStore'
+import { CityButton, CityPicker } from './CityPicker'
 
 export function Logo() {
   return (
@@ -40,13 +41,17 @@ function SearchBox({ className }: { className?: string }) {
 
 export function Layout() {
   const { t, i18n } = useTranslation()
-  const { state, me } = useStore()
-  const unread = state.threads.filter((th) => th.buyerId === me.id || th.sellerId === me.id).length
+  const { chatDot, clearChatDot } = useStore()
+  const { pathname } = useLocation()
+  const onChats = pathname.startsWith('/chats')
+  useEffect(() => {
+    if (onChats) clearChatDot()
+  }, [onChats, chatDot, clearChatDot])
   const nav = [
     { to: '/', label: t('nav.home'), icon: Home, end: true },
     { to: '/browse', label: t('nav.browse'), icon: Search },
     { to: '/sell', label: t('nav.sell'), icon: PlusCircle },
-    { to: '/chats', label: t('nav.chats'), icon: MessageCircle, badge: unread },
+    { to: '/chats', label: t('nav.chats'), icon: MessageCircle, badge: chatDot && !onChats },
     { to: '/account', label: t('nav.account'), icon: User },
   ]
   return (
@@ -54,6 +59,7 @@ export function Layout() {
       <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5">
           <Logo />
+          <CityButton />
           <SearchBox className="hidden flex-1 md:block md:max-w-md" />
           <nav className="ml-auto hidden items-center gap-1 md:flex" aria-label="Main">
             {nav.slice(1).map((n) => (
@@ -82,6 +88,7 @@ export function Layout() {
       <main className="mx-auto max-w-6xl px-4 py-5">
         <Outlet />
       </main>
+      <CityPicker />
 
       <footer className="mx-auto hidden max-w-6xl border-t border-stone-200 px-4 py-6 text-sm text-stone-500 md:block">
         <div className="flex flex-wrap items-center gap-4">
@@ -91,7 +98,7 @@ export function Layout() {
           <Link to="/how-it-works" className="hover:underline">How it works</Link>
           <Link to="/policies" className="hover:underline">Delivery, returns &amp; cancellations</Link>
           <Link to="/safety" className="hover:underline">Safety</Link>
-          <span className="ml-auto">Front-end prototype · demo data only</span>
+          <span className="ml-auto">Test mode: payments, SMS and ID checks are simulated</span>
         </div>
       </footer>
 

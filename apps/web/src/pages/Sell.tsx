@@ -1,46 +1,124 @@
 import clsx from 'clsx'
-import { BadgeCheck, Camera, ImagePlus, Info, ShieldCheck, X } from 'lucide-react'
-import { useState } from 'react'
+import { AlertCircle, BadgeCheck, Camera, ImagePlus, Info, Loader2, RotateCcw, ShieldCheck, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Button, Card, Field, inputCls, PageTitle } from '../components/ui'
-import { AREAS } from '../data/mock'
+import { Button, Card, Field, FormError, inputCls, Loading, PageTitle } from '../components/ui'
+import { api } from '../lib/api'
 import { CATEGORIES, CONDITIONS } from '../lib/categories'
+import { uploadPhoto } from '../lib/photos'
+import { useResource } from '../lib/useResource'
 import { rupees } from '../lib/format'
 import { RULES, maskContacts, protectionFee } from '../lib/rules'
 import { useStore } from '../store/AppStore'
 import type { Category, Condition } from '../types'
 
+const MAX_PHOTOS = 6
+
+/** A photo on the form: shown from the local file at once, uploaded in the background. */
+interface PhotoSlot {
+  key: string
+  file: File
+  preview: string
+  status: 'uploading' | 'done' | 'error'
+  url?: string
+  error?: string
+}
+
 export default function Sell() {
+  const { t } = useTranslation()
   const nav = useNavigate()
-  const { me, verifyKyc, createListing, listingsThisMonth } = useStore()
+  const { me, refreshMe, cities, cityId } = useStore()
+  // Sell in the city you're browsing; a seller in Patna picks Patna once and the pincode must match it.
+  const city = cities.find((c) => c.id === cityId) ?? cities.find((c) => c.id === me?.city)
+  const areas = city?.areas ?? []
+  const quota = useResource(me?.kycVerified ? () => api.myListings() : null, [me?.kycVerified])
   const [category, setCategory] = useState<Category>('phones')
   const [title, setTitle] = useState('')
   const [price, setPrice] = useState('')
   const [condition, setCondition] = useState<Condition>('good')
-  const [area, setArea] = useState(AREAS.includes(me.area) ? me.area : AREAS[0])
+  const [area, setArea] = useState('')
   const [pincode, setPincode] = useState('')
   const [description, setDescription] = useState('')
   const [details, setDetails] = useState<Record<string, string>>({})
-  const [photos, setPhotos] = useState<string[]>([])
+  const [photos, setPhotos] = useState<PhotoSlot[]>([])
   const [bill, setBill] = useState(false)
   const [coverFee, setCoverFee] = useState(false)
   const [confirmPhotos, setConfirmPhotos] = useState(false)
   const [verifying, setVerifying] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  // Default the area to the seller's own, when it belongs to this city.
+  useEffect(() => {
+    if (!areas.length) return
+    setArea((a) => (areas.includes(a) ? a : me?.area && areas.includes(me.area) ? me.area : areas[0]))
+  }, [areas, me?.area])
+
+  // Free the local previews when the page closes.
+  const photosRef = useRef(photos)
+  photosRef.current = photos
+  useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.preview)), [])
 
   const fields = CATEGORIES.find((c) => c.id === category)!.fields
-  const used = listingsThisMonth()
+  const used = quota.data?.usedThisMonth ?? 0
   const deposit = used >= RULES.freeListingsPerMonth ? RULES.extraListingDeposit : 0
   const descMasked = maskContacts(description).masked || maskContacts(title).masked
   const priceNum = Number(price)
-  const valid = title.trim().length >= 8 && priceNum >= 100 && /^5\d{5}$/.test(pincode) && description.trim().length >= 20 && photos.length >= 1 && confirmPhotos
+  const pincodeOk = /^\d{6}$/.test(pincode)
+  const pincodeInCity = !pincodeOk || !city?.pincodePrefixes.length || city.pincodePrefixes.includes(pincode.slice(0, 3))
+  const uploading = photos.some((p) => p.status === 'uploading')
+  const uploaded = photos.filter((p) => p.status === 'done')
+  const valid =
+    !!city && !!area && title.trim().length >= 8 && priceNum >= 100 && pincodeOk && pincodeInCity && description.trim().length >= 20 && uploaded.length >= 1 && !uploading && photos.every((p) => p.status === 'done') && confirmPhotos
 
+  const patchPhoto = (key: string, patch: Partial<PhotoSlot>) => setPhotos((list) => list.map((p) => (p.key === key ? { ...p, ...patch } : p)))
+  const startUpload = (slot: PhotoSlot) => {
+    patchPhoto(slot.key, { status: 'uploading', error: undefined })
+    uploadPhoto(slot.file)
+      .then((url) => patchPhoto(slot.key, { status: 'done', url }))
+      .catch((e: Error) => patchPhoto(slot.key, { status: 'error', error: e.message }))
+  }
   const onPhotos = (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []).slice(0, 6 - photos.length)
-    setPhotos([...photos, ...files.map((f) => URL.createObjectURL(f))])
+    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith('image/')).slice(0, MAX_PHOTOS - photos.length)
     e.target.value = ''
+    const slots: PhotoSlot[] = files.map((file) => ({ key: `${file.name}-${file.lastModified}-${Math.random()}`, file, preview: URL.createObjectURL(file), status: 'uploading' }))
+    setPhotos((list) => [...list, ...slots])
+    slots.forEach(startUpload)
+  }
+  const removePhoto = (slot: PhotoSlot) => {
+    URL.revokeObjectURL(slot.preview)
+    setPhotos((list) => list.filter((p) => p.key !== slot.key))
   }
 
+  const submit = async () => {
+    if (!city) return
+    setSubmitting(true)
+    setError('')
+    try {
+      await api.createListing({
+        title: title.trim(),
+        category,
+        price: priceNum,
+        condition,
+        city: city.id,
+        area,
+        pincode,
+        description: description.trim(),
+        details: Object.fromEntries(Object.entries(details).filter(([, v]) => v.trim())),
+        photos: uploaded.map((p) => p.url!),
+        billAvailable: bill,
+        sellerCoversFee: coverFee,
+      })
+      nav('/selling?new=1')
+    } catch (e) {
+      setError((e as Error).message)
+      setSubmitting(false)
+    }
+  }
+
+  if (!me) return null
   if (!me.kycVerified)
     return (
       <div className="mx-auto max-w-lg">
@@ -56,20 +134,28 @@ export default function Sell() {
             className="w-full"
             size="lg"
             disabled={verifying}
-            onClick={() => {
+            onClick={async () => {
               setVerifying(true)
-              setTimeout(() => {
-                verifyKyc()
+              setError('')
+              try {
+                await api.verifyKyc()
+                await refreshMe()
+              } catch (e) {
+                setError((e as Error).message)
+              } finally {
                 setVerifying(false)
-              }, 1200)
+              }
             }}
           >
-            {verifying ? 'Verifying…' : 'Verify now (demo)'}
+            {verifying ? 'Verifying…' : 'Verify now'}
           </Button>
-          <p className="text-xs text-stone-500">Prototype: no documents are uploaded. The real app uses a KYC provider.</p>
+          <FormError error={error} />
+          <p className="text-xs text-stone-500">Test mode: ID checks are simulated and no documents are uploaded.</p>
         </Card>
       </div>
     )
+
+  if (quota.loading) return <Loading />
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -86,14 +172,28 @@ export default function Sell() {
           <p className="font-semibold">Photos</p>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
             {photos.map((p, i) => (
-              <div key={p} className="relative">
-                <img src={p} alt={`Photo ${i + 1}`} className="aspect-square w-full rounded-xl object-cover" />
-                <button onClick={() => setPhotos(photos.filter((x) => x !== p))} className="absolute -top-1.5 -right-1.5 rounded-full bg-stone-800 p-0.5 text-white" aria-label="Remove photo">
+              <div key={p.key} className="relative">
+                <img src={p.preview} alt={`Photo ${i + 1}`} className={clsx('aspect-square w-full rounded-xl object-cover', p.status !== 'done' && 'opacity-50')} />
+                {p.status === 'uploading' && (
+                  <span className="absolute inset-0 flex items-center justify-center" aria-label="Uploading">
+                    <Loader2 className="h-6 w-6 animate-spin text-brand-700" />
+                  </span>
+                )}
+                {p.status === 'error' && (
+                  <button onClick={() => startUpload(p)} title={p.error} className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 rounded-xl text-xs font-semibold text-red-700" aria-label="Retry upload">
+                    <AlertCircle className="h-5 w-5" />
+                    <span className="flex items-center gap-0.5">
+                      <RotateCcw className="h-3 w-3" /> Retry
+                    </span>
+                  </button>
+                )}
+                {i === 0 && p.status === 'done' && <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[10px] font-semibold text-white">Cover</span>}
+                <button onClick={() => removePhoto(p)} className="absolute -top-1.5 -right-1.5 rounded-full bg-stone-800 p-0.5 text-white" aria-label="Remove photo">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
-            {photos.length < 6 && (
+            {photos.length < MAX_PHOTOS && (
               <label className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-stone-300 text-stone-500 hover:border-brand-500">
                 <ImagePlus className="h-6 w-6" />
                 <span className="text-xs">Add</span>
@@ -101,6 +201,7 @@ export default function Sell() {
               </label>
             )}
           </div>
+          {photos.find((p) => p.status === 'error') && <p className="text-xs text-red-600">{photos.find((p) => p.status === 'error')!.error} Tap the photo to retry.</p>}
           <div className="flex items-start gap-2 rounded-xl bg-stone-50 p-3 text-xs text-stone-600">
             <Camera className="mt-0.5 h-4 w-4 shrink-0" />
             <span>Add 2–6 clear photos in daylight: front, back, any scratches, and the bill or box if you have it. Photos must not show any text such as phone numbers, emails or links.</span>
@@ -163,9 +264,10 @@ export default function Sell() {
               <input inputMode="numeric" maxLength={6} className={inputCls} value={pincode} onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))} />
             </Field>
           </div>
-          <Field label="Area">
+          {!pincodeInCity && city && <p className="text-xs text-red-600">This pincode isn’t in {city.name}. Pickup must be in the city you sell in.</p>}
+          <Field label="Area" hint={city ? `Selling ${t('city.in', { city: city.name })}. Change the city at the top of the page.` : undefined}>
             <select className={inputCls} value={area} onChange={(e) => setArea(e.target.value)}>
-              {AREAS.map((a) => (
+              {areas.map((a) => (
                 <option key={a}>{a}</option>
               ))}
             </select>
@@ -186,29 +288,9 @@ export default function Sell() {
           )}
         </Card>
 
-        <Button
-          size="lg"
-          className="w-full"
-          disabled={!valid}
-          onClick={() => {
-            createListing({
-              title: maskContacts(title).text,
-              category,
-              price: priceNum,
-              condition,
-              area,
-              pincode,
-              description: maskContacts(description).text,
-              details: Object.fromEntries(Object.entries(details).filter(([, v]) => v.trim())),
-              photos,
-              billAvailable: bill,
-              sellerCoversFee: coverFee,
-              extraDeposit: deposit || undefined,
-            })
-            nav('/selling?new=1')
-          }}
-        >
-          {deposit ? `Pay ${rupees(deposit)} deposit and submit` : 'Submit for review'}
+        <FormError error={error} />
+        <Button size="lg" className="w-full" disabled={!valid || submitting} onClick={() => void submit()}>
+          {submitting ? 'Submitting…' : uploading ? 'Uploading photos…' : deposit ? `Pay ${rupees(deposit)} deposit and submit` : 'Submit for review'}
         </Button>
         <p className="text-center text-xs text-stone-500">Listings are reviewed within a few hours before they go live.</p>
       </div>

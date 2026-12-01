@@ -1,9 +1,11 @@
 import { ArrowRight, HandHeart, Handshake, PackageCheck, Tag } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { isBoosted, ListingCard } from '../components/ListingCard'
+import { ListingCard } from '../components/ListingCard'
 import { TrustStrip } from '../components/Trust'
-import { Button } from '../components/ui'
+import { Button, Loading } from '../components/ui'
+import { api } from '../lib/api'
+import { useResource } from '../lib/useResource'
 import { CATEGORIES } from '../lib/categories'
 import { useStore } from '../store/AppStore'
 
@@ -16,16 +18,15 @@ const STEPS = [
 
 export default function Home() {
   const { t } = useTranslation()
-  const { state } = useStore()
-  const live = state.listings
-    .filter((l) => l.status === 'live')
-    .sort((a, b) => Number(isBoosted(b)) - Number(isBoosted(a)) || +new Date(b.createdAt) - +new Date(a.createdAt))
-  const sold = state.listings.filter((l) => l.status === 'sold').length + 1240
+  const { cities, cityId, city } = useStore()
+  // Relevance order puts up to 3 boosted items first, then the newest.
+  const fresh = useResource(cityId ? () => api.browse({ city: cityId, limit: 8 }) : null, [cityId])
+  const live = fresh.data?.items ?? []
 
   return (
     <div className="space-y-8">
       <section className="overflow-hidden rounded-3xl bg-brand-700 px-5 py-8 text-white sm:px-10 sm:py-12">
-        <p className="mb-3 inline-flex rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">Now live in Bengaluru · 0% seller commission</p>
+        <p className="mb-3 inline-flex rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">{t('home.liveIn', { count: cities.length || 20 })}</p>
         <h1 className="max-w-xl text-3xl leading-tight font-extrabold sm:text-4xl">{t('home.title')}</h1>
         <p className="mt-3 max-w-lg text-brand-100">{t('home.subtitle')}</p>
         <div className="mt-6 flex flex-wrap gap-3">
@@ -40,7 +41,11 @@ export default function Home() {
             </Button>
           </Link>
         </div>
-        <p className="mt-6 text-sm text-brand-100">{sold.toLocaleString('en-IN')} items sold · average seller rating 4.8 (demo numbers)</p>
+        {city && fresh.data && (
+          <p className="mt-6 text-sm text-brand-100">
+            {fresh.data.total.toLocaleString('en-IN')} items for sale {t('city.in', { city: city.name })}
+          </p>
+        )}
       </section>
 
       <TrustStrip />
@@ -61,13 +66,22 @@ export default function Home() {
 
       <section>
         <div className="mb-3 flex items-end justify-between">
-          <h2 className="text-lg font-bold">{t('home.fresh')}</h2>
+          <h2 className="text-lg font-bold">
+            {t('home.fresh')}
+            {city && <span className="font-normal text-stone-500"> · {city.name}</span>}
+          </h2>
           <Link to="/browse" className="text-sm font-semibold text-brand-700">
             See all
           </Link>
         </div>
+        {fresh.loading && <Loading />}
+        {!fresh.loading && live.length === 0 && (
+          <p className="rounded-2xl border border-dashed border-stone-300 bg-white p-6 text-center text-sm text-stone-600">
+            {fresh.error ? fresh.error.message : 'No items here yet. Be the first to list one!'}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {live.slice(0, 8).map((l) => (
+          {live.map((l) => (
             <ListingCard key={l.id} listing={l} />
           ))}
         </div>
