@@ -18,13 +18,19 @@ const userSchema = new Schema(
     opsCities: { type: [String], default: [] },
     kyc: {
       status: { type: String, enum: ['none', 'pending', 'verified', 'rejected'], default: 'none' },
+      provider: String,
       ref: String,
       verifiedAt: Date,
+      // Only the name on the ID and the last 4 digits are kept; never the full Aadhaar number.
+      name: String,
+      docLast4: String,
+      reason: String,
     },
     payout: {
       method: { type: String, enum: ['upi', 'bank'] },
       masked: String, // e.g. "ravi@okicici" -> "ra••@okicici"; the full account sits with the payments provider
-      ref: String,
+      ref: String, // the gateway's fund account id (RazorpayX) that payouts go to
+      provider: String,
     },
     rating: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },

@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ItemImage } from '../components/ItemImage'
 import { Button, Card, EmptyState, ErrorState, FormError, inputCls, Loading, PageTitle, Row, Sheet } from '../components/ui'
 import { api } from '../lib/api'
+import { payWithGateway } from '../lib/gateway'
 import { PAY_METHODS as METHODS } from '../lib/payments'
 import { useResource } from '../lib/useResource'
 import { rupees } from '../lib/format'
@@ -48,11 +49,13 @@ export default function Checkout() {
     setError('')
     try {
       const addr = address.trim()
-      const order = await api.placeOrder({ listingId: l.id, usePoints: points, useWallet: wallet, payMethod: method, address: addr })
+      const input = { listingId: l.id, usePoints: points, useWallet: wallet, payMethod: total > 0 ? method : 'wallet', address: addr }
+      // Wallet and points covering everything need no gateway; otherwise the buyer pays in the gateway's window.
+      const orderId = total > 0 ? (await payWithGateway({ purpose: 'order', order: input }, method)).resultId : (await api.placeOrder(input)).id
       // Remember a new address for next time; the order already has it.
       if (addr !== me?.address) await api.updateMe({ address: addr }).catch(() => undefined)
       await refreshMe().catch(() => undefined)
-      nav(`/orders/${order.id}?new=1`, { replace: true })
+      nav(`/orders/${orderId}?new=1`, { replace: true })
     } catch (e) {
       setError((e as Error).message)
       setPaying(false)
@@ -143,14 +146,14 @@ export default function Checkout() {
         <Button size="lg" className="w-full" disabled={!agree || address.trim().length < 10 || paying} onClick={() => void pay()}>
           <Lock className="h-4 w-4" /> Pay {rupees(total)}
         </Button>
-        <p className="text-center text-xs text-stone-500">Test mode: no real payment is made.</p>
+        <p className="text-center text-xs text-stone-500">Payments are processed by Razorpay. BidMart never sees your card or UPI PIN.</p>
       </div>
 
       <Sheet open={paying} onClose={() => undefined} title="Processing payment">
         <div className="flex flex-col items-center py-6 text-center">
           <Loader2 className="mb-3 h-10 w-10 animate-spin text-brand-700" />
-          <p className="font-semibold">Confirming {rupees(total)} via {METHODS.find((m) => m.id === method)?.label}</p>
-          <p className="mt-1 text-sm text-stone-500">Test mode: simulating the payment gateway.</p>
+          <p className="font-semibold">Paying {rupees(total)} via {METHODS.find((m) => m.id === method)?.label}</p>
+          <p className="mt-1 text-sm text-stone-500">Complete the payment in the secure window. Don’t close this page.</p>
         </div>
       </Sheet>
     </div>

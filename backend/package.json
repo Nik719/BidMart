@@ -26,6 +26,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1183.0",
     "@bidmart/shared": "*",
     "bullmq": "^6.7.10",
     "cors": "^2.8.6",

@@ -1,0 +1,25 @@
+# Local databases for development: MongoDB (single-node replica set, needed for transactions) and Redis.
+#   docker compose up -d
+# Then connect MongoDB Compass to: mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
+services:
+  mongo:
+    image: mongo:7
+    container_name: bidmart-mongo
+    command: ['--replSet', 'rs0', '--bind_ip_all']
+    ports: ['27017:27017']
+    volumes: ['bidmart-mongo-data:/data/db']
+    restart: unless-stopped
+    # Initiates the replica set on first start (and is a no-op afterwards).
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 5s
+  redis:
+    image: redis:7-alpine
+    container_name: bidmart-redis
+    ports: ['6379:6379']
+    restart: unless-stopped
+volumes:
+  bidmart-mongo-data:

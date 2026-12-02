@@ -47,15 +47,23 @@ function pushEvent(o: OrderDoc, status: OrderStatus, note?: string, by?: string)
 
 // ---------- place order ----------
 
-const placeSchema = z.object({
+export const placeSchema = z.object({
   listingId: z.string().regex(/^[a-f\d]{24}$/),
   usePoints: z.number().int().min(0).multipleOf(10).default(0),
   useWallet: z.number().int().min(0).default(0),
   payMethod: z.string().min(2).max(40),
   address: z.string().trim().min(10).max(300).optional(),
 })
+export type PlaceInput = z.infer<typeof placeSchema>
 
-async function placeOrder(buyer: UserDoc, input: z.infer<typeof placeSchema>) {
+export interface GatewayPayment {
+  provider: string
+  ref: string
+  amount: number
+}
+
+/** Checks an order and works out what it costs. `gatewayAmount` is what the buyer pays by UPI/card. */
+export async function quoteOrder(buyer: UserDoc, input: PlaceInput) {
   const l = await Listing.findById(input.listingId)
   if (!l || l.status !== 'live') throw conflict('This item is no longer available', 'not_live')
   if (l.sellerId.equals(buyer._id)) throw badRequest('You cannot buy your own listing', 'own_listing')
@@ -71,40 +79,59 @@ async function placeOrder(buyer: UserDoc, input: z.infer<typeof placeSchema>) {
   const total = price + fee + RULES.deliveryFee - pointsToRupees(input.usePoints)
   if (input.useWallet > total) throw badRequest('Wallet amount is more than the order total', 'wallet_cap')
   if (input.useWallet > (await walletBalance(buyer._id))) throw badRequest('Not enough wallet balance', 'insufficient_wallet')
-  const gatewayAmount = total - input.useWallet
+  return { listing: l, address, price, fee, total, gatewayAmount: total - input.useWallet }
+}
+type OrderQuote = Awaited<ReturnType<typeof quoteOrder>>
 
-  // Charge first, then reserve. If the reservation fails (someone else bought it a moment earlier),
-  // the charge is refunded straight away. With a live gateway this becomes: create gateway order ->
-  // client pays -> webhook confirms -> this same transaction.
+/**
+ * Reserves the item and writes the order with money already held by the gateway (or none needed).
+ * `orderId` is fixed up front, so running this twice for the same payment fails on the duplicate id
+ * instead of creating a second order.
+ */
+export async function commitOrder(buyer: UserDoc, input: PlaceInput, q: OrderQuote, orderId: Types.ObjectId, paid?: GatewayPayment) {
+  const l = q.listing
+  const payment = paid && { ...paid, status: 'captured' as const }
+  const order = await withTxn(async (session) => {
+    const reserved = await Listing.findOneAndUpdate({ _id: l._id, status: 'live' }, { status: 'reserved' }, { session, returnDocument: 'after' })
+    if (!reserved) throw conflict('This item was just bought by someone else', 'not_live')
+    await spendPoints(buyer._id, input.usePoints, `Used on protection fee (₹${pointsToRupees(input.usePoints)} off)`, session, orderId)
+    await spendWallet(buyer._id, input.useWallet, 'Used at checkout', session, orderId)
+    const [o] = await Order.create(
+      [{
+        _id: orderId, listingId: l._id, buyerId: buyer._id, sellerId: l.sellerId, city: l.city, price: q.price, protectionFee: q.fee,
+        deliveryFee: RULES.deliveryFee, feePaidBySeller: l.sellerCoversFee, pointsUsed: input.usePoints, walletUsed: input.useWallet,
+        payMethod: input.payMethod, address: q.address, payment, status: 'placed',
+        events: [{ status: 'placed', note: payment ? 'Payment held safely by the payment gateway' : 'Paid from BidMart wallet and points', by: buyer.id }],
+        qc: qcChecklist(l.category).map((item) => ({ item, pass: true })),
+      }],
+      { session },
+    )
+    await systemMessage(l._id, buyer._id, 'Order placed. BidMart will pick the item up from the seller, check it and deliver it.', session)
+    return o!
+  })
+  await runEffects([notify(order)])
+  return order
+}
+
+/**
+ * Direct order: used when nothing is left to pay by UPI/card (wallet and points cover it), or with the
+ * mock gateway, which can charge on the server. With a real gateway the buyer goes through
+ * POST /payments/checkout and the order is created when the payment is confirmed (modules/payments.ts).
+ */
+async function placeOrder(buyer: UserDoc, input: PlaceInput) {
+  const q = await quoteOrder(buyer, input)
   const orderId = new Types.ObjectId()
-  let payment: { provider: string; ref: string; amount: number; status: 'captured' } | undefined
-  if (gatewayAmount > 0) {
-    const r = await providers.payments.charge({ amount: gatewayAmount, method: input.payMethod, purpose: 'order', reference: String(orderId) })
+  let payment: GatewayPayment | undefined
+  if (q.gatewayAmount > 0) {
+    if (!providers.payments.charge) throw new HttpError(402, 'Pay through checkout', 'checkout_required')
+    // Charge first, then reserve. If the reservation fails (someone else bought it a moment earlier),
+    // the charge is refunded straight away.
+    const r = await providers.payments.charge({ amount: q.gatewayAmount, method: input.payMethod, purpose: 'order', reference: String(orderId) })
     if (r.status !== 'captured') throw new HttpError(402, 'Payment failed. You have not been charged', 'payment_failed')
-    payment = { provider: providers.payments.name, ref: r.ref, amount: gatewayAmount, status: 'captured' }
+    payment = { provider: providers.payments.name, ref: r.ref, amount: q.gatewayAmount }
   }
-
   try {
-    const order = await withTxn(async (session) => {
-      const reserved = await Listing.findOneAndUpdate({ _id: l._id, status: 'live' }, { status: 'reserved' }, { session, returnDocument: 'after' })
-      if (!reserved) throw conflict('This item was just bought by someone else', 'not_live')
-      await spendPoints(buyer._id, input.usePoints, `Used on protection fee (₹${pointsToRupees(input.usePoints)} off)`, session, orderId)
-      await spendWallet(buyer._id, input.useWallet, 'Used at checkout', session, orderId)
-      const [o] = await Order.create(
-        [{
-          _id: orderId, listingId: l._id, buyerId: buyer._id, sellerId: l.sellerId, city: l.city, price, protectionFee: fee,
-          deliveryFee: RULES.deliveryFee, feePaidBySeller: l.sellerCoversFee, pointsUsed: input.usePoints, walletUsed: input.useWallet,
-          payMethod: input.payMethod, address, payment, status: 'placed',
-          events: [{ status: 'placed', note: 'Payment held safely by the payment gateway', by: buyer.id }],
-          qc: qcChecklist(l.category).map((item) => ({ item, pass: true })),
-        }],
-        { session },
-      )
-      await systemMessage(l._id, buyer._id, 'Order placed. BidMart will pick the item up from the seller, check it and deliver it.', session)
-      return o!
-    })
-    await runEffects([notify(order)])
-    return order
+    return await commitOrder(buyer, input, q, orderId, payment)
   } catch (err) {
     if (payment) await providers.payments.refund(payment.ref, payment.amount, 'Order could not be placed').catch((e) => logger.error({ err: e, orderId: String(orderId) }, 'compensating refund failed'))
     throw err
@@ -169,7 +196,14 @@ export async function completeOrder(orderId: Types.ObjectId | string, by: string
 /** Sends the payout and stores the gateway reference. Also used by the sweep to retry failed payouts. */
 export async function payoutSeller(o: OrderDoc) {
   if (!o.payout || o.payout.ref) return
-  const r = await providers.payments.payout({ userId: String(o.sellerId), amount: o.payout.amount!, reference: String(o._id) })
+  const seller = await User.findById(o.sellerId)
+  const r = await providers.payments.payout({
+    userId: String(o.sellerId),
+    accountRef: seller?.payout?.ref ?? undefined,
+    method: seller?.payout?.method ?? undefined,
+    amount: o.payout.amount!,
+    reference: String(o._id),
+  })
   await Order.updateOne({ _id: o._id, 'payout.ref': { $exists: false } }, { $set: { 'payout.ref': r.ref } })
 }
 

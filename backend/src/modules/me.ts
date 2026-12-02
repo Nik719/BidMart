@@ -1,10 +1,14 @@
 import { Router } from 'express'
 import { z } from 'zod'
+import { webUrl } from '../config/env'
+import { badRequest } from '../lib/errors'
 import { selfUser } from '../lib/serialize'
 import { me, requireAuth } from '../middleware/auth'
 import { body } from '../middleware/validate'
 import { Donation, Order, PointsEntry, WalletEntry } from '../models'
+import type { UserDoc } from '../models'
 import { providers } from '../providers'
+import type { KycResult } from '../providers/types'
 import { pointsBalance, walletBalance } from '../services/ledger'
 import { assertActiveCity } from './cities'
 import { myListings } from './listings'
@@ -34,28 +38,65 @@ meRouter.patch('/', body(profileSchema), async (req, res) => {
   res.json(selfUser(u))
 })
 
-/** Starts ID verification. The mock provider verifies at once; a real one would finish via webhook. */
+/**
+ * Starts ID verification. The mock verifies at once. With Cashfree the response carries `kycRedirectUrl`:
+ * the web app sends the seller to DigiLocker, which returns them to /sell?kyc=return, and the web app
+ * then calls POST /me/kyc/refresh.
+ */
 meRouter.post('/kyc', async (req, res) => {
   const u = me(req)
-  if (u.kyc?.status !== 'verified') {
-    const r = await providers.kyc.start(u.id)
-    u.set('kyc', { status: r.status, ref: r.ref, verifiedAt: r.status === 'verified' ? new Date() : undefined })
+  if (u.kyc?.status === 'verified') return void res.json(selfUser(u))
+  const r = await providers.kyc.start({ id: u.id, phone: u.phone }, `${webUrl}/sell?kyc=return`)
+  applyKyc(u, r)
+  await u.save()
+  res.json({ ...selfUser(u), kycRedirectUrl: r.redirectUrl })
+})
+
+/** Fetches the result of a started check (after the DigiLocker redirect, or when the page is reopened). */
+meRouter.post('/kyc/refresh', async (req, res) => {
+  const u = me(req)
+  if (u.kyc?.status === 'pending' && u.kyc.ref) {
+    applyKyc(u, await providers.kyc.check(u.kyc.ref))
     await u.save()
   }
   res.json(selfUser(u))
 })
 
+function applyKyc(u: UserDoc, r: KycResult) {
+  u.set('kyc', {
+    status: r.status,
+    provider: providers.kyc.name,
+    ref: r.ref,
+    verifiedAt: r.status === 'verified' ? new Date() : undefined,
+    name: r.name,
+    docLast4: r.docLast4,
+    reason: r.reason,
+  })
+}
+
 const payoutSchema = z.discriminatedUnion('method', [
-  z.object({ method: z.literal('upi'), upiId: z.string().regex(/^[\w.-]{2,}@[a-z]{2,}$/i, 'Enter a valid UPI ID') }),
-  z.object({ method: z.literal('bank'), accountNumber: z.string().regex(/^\d{9,18}$/), ifsc: z.string().regex(/^[A-Z]{4}0[A-Z\d]{6}$/, 'Enter a valid IFSC') }),
+  z.object({ method: z.literal('upi'), upiId: z.string().trim().regex(/^[\w.-]{2,}@[a-z]{2,}$/i, 'Enter a valid UPI ID') }),
+  z.object({
+    method: z.literal('bank'),
+    accountNumber: z.string().regex(/^\d{9,18}$/),
+    ifsc: z.string().toUpperCase().regex(/^[A-Z]{4}0[A-Z\d]{6}$/, 'Enter a valid IFSC'),
+    holderName: z.string().trim().min(2).max(100).optional(),
+  }),
 ])
 
-/** Only a masked form is kept here; with a live gateway the full details go to its linked-account API. */
+/**
+ * Registers the account with the payments provider (RazorpayX fund account) and keeps only its reference
+ * and a masked form here. The full account number never reaches our database.
+ */
 meRouter.put('/payout-account', body(payoutSchema), async (req, res) => {
   const u = me(req)
   const input = req.body as z.infer<typeof payoutSchema>
+  const holderName = input.method === 'bank' ? (input.holderName ?? u.kyc?.name ?? u.name) : ''
+  if (input.method === 'bank' && !holderName) throw badRequest('Enter the account holder name', 'holder_name_required')
+  const details = input.method === 'upi' ? input : { ...input, holderName }
+  const { ref } = await providers.payments.registerPayoutAccount({ id: u.id, name: u.kyc?.name ?? u.name, phone: u.phone }, details)
   const masked = input.method === 'upi' ? input.upiId.replace(/^(.{2}).*(@.*)$/, '$1••$2') : `••••${input.accountNumber.slice(-4)} (${input.ifsc.slice(0, 4)})`
-  u.set('payout', { method: input.method, masked })
+  u.set('payout', { method: input.method, masked, ref, provider: providers.payments.name })
   await u.save()
   res.json(selfUser(u))
 })

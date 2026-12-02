@@ -87,6 +87,7 @@ export interface Me extends PublicUser {
   address?: string
   bankAdded: boolean
   payout?: { method: 'upi' | 'bank'; masked: string }
+  kyc?: { status: 'none' | 'pending' | 'verified' | 'rejected'; reason?: string }
   roles: ('user' | 'ops' | 'admin')[]
   opsCities: string[]
   isAdmin: boolean
@@ -163,6 +164,38 @@ export type OrderStatusInput =
   | { status: 'qc'; checks: QcCheck[] }
   | { status: 'return_rejected'; note: string }
 
+/** Order details sent to checkout; the API recomputes every amount. */
+export interface OrderRequest {
+  listingId: string
+  payMethod: string
+  usePoints: number
+  useWallet: number
+  address?: string
+}
+
+export type CheckoutRequest = { purpose: 'order'; order: OrderRequest } | { purpose: 'listing_deposit'; listing: NewListing }
+
+export interface PaymentIntent {
+  id: string
+  purpose: 'order' | 'listing_deposit'
+  amount: number
+  status: 'created' | 'paid' | 'fulfilled' | 'refunded'
+  /** The order or listing id the payment creates. */
+  resultId: string
+  error?: string
+}
+
+/** What the browser needs to open the gateway's checkout (Razorpay options, or the mock's order id). */
+export type GatewayCheckout =
+  | { provider: 'razorpay'; key: string; order_id: string; amount: number; currency: string; name: string; description: string; prefill: Record<string, string> }
+  | { provider: 'mock'; orderId: string; amount: number }
+
+export interface PaymentProof {
+  orderRef: string
+  paymentRef: string
+  signature: string
+}
+
 export interface NewListing {
   title: string
   category: Category
@@ -184,8 +217,10 @@ export const api = {
   verifyOtp: (phone: string, code: string) => post<{ token: string; user: Me; isNew: boolean }>('/auth/verify', { phone, code }),
   me: () => get<Me>('/me'),
   updateMe: (patch_: { name?: string; city?: string; area?: string; address?: string }) => patch<Me>('/me', patch_),
-  verifyKyc: () => post<Me>('/me/kyc'),
-  setPayout: (input: { method: 'upi'; upiId: string } | { method: 'bank'; accountNumber: string; ifsc: string }) => put<Me>('/me/payout-account', input),
+  /** Starts ID verification. With a real KYC partner, `kycRedirectUrl` is the DigiLocker consent page. */
+  verifyKyc: () => post<Me & { kycRedirectUrl?: string }>('/me/kyc'),
+  refreshKyc: () => post<Me>('/me/kyc/refresh'),
+  setPayout: (input: { method: 'upi'; upiId: string } | { method: 'bank'; accountNumber: string; ifsc: string; holderName?: string }) => put<Me>('/me/payout-account', input),
   wallet: () => get<{ balance: number; entries: WalletEntry[] }>('/me/wallet'),
   points: () => get<{ balance: number; entries: PointsEntry[] }>('/me/points'),
 
@@ -215,7 +250,13 @@ export const api = {
     patch<{ messages: ApiMessage[] }>(`/offers/${offerId}`, typeof reply === 'number' ? { action: 'counter', amount: reply } : { action: reply }),
 
   // orders
-  placeOrder: (input: { listingId: string; payMethod: string; usePoints: number; useWallet: number; address?: string }) => post<ApiOrder>('/orders', input),
+  /** Direct order, only when wallet and points cover everything. Otherwise pay through `checkout`. */
+  placeOrder: (input: OrderRequest) => post<ApiOrder>('/orders', input),
+
+  // payments (gateway checkout for orders and the extra-listing deposit)
+  checkout: (input: CheckoutRequest) => post<PaymentIntent & { checkout: GatewayCheckout }>('/payments/checkout', input),
+  confirmPayment: (id: string, proof: PaymentProof) => post<PaymentIntent>(`/payments/${id}/confirm`, proof),
+  payment: (id: string) => get<PaymentIntent>(`/payments/${id}`),
   order: (id: string) => get<ApiOrder>(`/orders/${id}`),
   myOrders: (role: 'buyer' | 'seller' | 'all' = 'all') => get<{ items: ApiOrder[] }>('/me/orders', { role }),
   setOrderStatus: (id: string, input: OrderStatusInput) => patch<ApiOrder>(`/orders/${id}/status`, input),

@@ -17,6 +17,7 @@ export default function Account() {
   const [upiId, setUpiId] = useState('')
   const [account, setAccount] = useState('')
   const [ifsc, setIfsc] = useState('')
+  const [holder, setHolder] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -134,6 +135,7 @@ export default function Account() {
           <div className="space-y-2">
             <input className={inputCls} inputMode="numeric" placeholder="Account number" value={account} onChange={(e) => setAccount(e.target.value.replace(/\D/g, ''))} aria-label="Account number" maxLength={18} />
             <input className={inputCls} placeholder="IFSC, e.g. SBIN0001234" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().trim())} aria-label="IFSC" maxLength={11} />
+            <input className={inputCls} placeholder={`Account holder name${me.name ? ` (default: ${me.name})` : ''}`} value={holder} onChange={(e) => setHolder(e.target.value)} aria-label="Account holder name" maxLength={100} />
           </div>
         )}
         <div className="mt-2">
@@ -143,11 +145,12 @@ export default function Account() {
           className="mt-4 w-full"
           disabled={busy || (payMethod === 'upi' ? !upiId.includes('@') : account.length < 9 || ifsc.length !== 11)}
           onClick={() =>
-            void run(() => api.setPayout(payMethod === 'upi' ? { method: 'upi', upiId } : { method: 'bank', accountNumber: account, ifsc }), () => {
+            void run(() => api.setPayout(payMethod === 'upi' ? { method: 'upi', upiId } : { method: 'bank', accountNumber: account, ifsc, holderName: holder.trim() || undefined }), () => {
               setBankOpen(false)
               setUpiId('')
               setAccount('')
               setIfsc('')
+              setHolder('')
             })
           }
         >

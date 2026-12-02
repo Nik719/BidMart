@@ -12,7 +12,7 @@ import { days, startOfMonthIST } from '../lib/time'
 import { canOperateIn, me, optionalAuth, requireAuth } from '../middleware/auth'
 import { body, query } from '../middleware/validate'
 import { CATEGORIES, CONDITIONS, Listing, Message, Thread, User } from '../models'
-import type { ListingDoc } from '../models'
+import type { ListingDoc, UserDoc } from '../models'
 import { providers } from '../providers'
 import { spendPoints } from '../services/ledger'
 import { assertActiveCity } from './cities'
@@ -88,7 +88,7 @@ async function withSellers(listings: ListingDoc[]) {
 
 // ---------- create / boost ----------
 
-const createSchema = z.object({
+export const createSchema = z.object({
   title: z.string().trim().min(5).max(100),
   category: z.enum(CATEGORIES),
   price: z.number().int().min(100).max(10_000_000),
@@ -109,28 +109,41 @@ export async function listingsThisMonth(sellerId: Types.ObjectId | string) {
   return Listing.countDocuments({ sellerId, createdAt: { $gte: startOfMonthIST() } })
 }
 
-async function createListing(req: Request) {
-  const user = me(req)
-  const input = req.body as z.infer<typeof createSchema>
+export type CreateListingInput = z.infer<typeof createSchema>
+
+/** Checks a new listing and works out whether it needs the extra-listing deposit. */
+export async function quoteListing(user: UserDoc, input: CreateListingInput) {
   if (user.kyc?.status !== 'verified') throw forbidden('Verify your ID before listing an item')
   const city = await assertActiveCity(input.city ?? user.city ?? '')
   if (city.pincodePrefixes.length && !city.pincodePrefixes.includes(input.pincode.slice(0, 3))) throw badRequest(`Pincode is not in ${city.name}`, 'pincode_city')
   if (input.photos.some((url) => !providers.storage.owns(url, photoPrefix(user.id)))) throw badRequest('Upload photos through BidMart', 'bad_photo')
+  const deposit = (await listingsThisMonth(user._id)) >= RULES.freeListingsPerMonth ? RULES.extraListingDeposit : 0
+  return { city, deposit }
+}
 
+/** Writes the listing. `id` is fixed up front so a repeated payment confirmation cannot create two. */
+export async function commitListing(user: UserDoc, input: CreateListingInput, q: Awaited<ReturnType<typeof quoteListing>>, id: Types.ObjectId, depositPaymentRef?: string) {
   // Contacts stay in the app: phone numbers, emails and links are masked in the text, as in chat.
   const title = maskContacts(input.title).text
   const description = maskContacts(input.description).text
+  const { depositMethod: _d, city: _c, ...data } = input
+  return Listing.create({ ...data, _id: id, title, description, city: q.city._id, sellerId: user._id, status: 'pending_review', extraDeposit: q.deposit || undefined, depositPaymentRef })
+}
 
+async function createListing(req: Request) {
+  const user = me(req)
+  const input = req.body as CreateListingInput
+  const q = await quoteListing(user, input)
   const id = new Types.ObjectId()
-  const deposit = (await listingsThisMonth(user._id)) >= RULES.freeListingsPerMonth ? RULES.extraListingDeposit : 0
   let depositPaymentRef: string | undefined
-  if (deposit) {
-    const pay = await providers.payments.charge({ amount: deposit, method: input.depositMethod, purpose: 'listing_deposit', reference: String(id) })
+  if (q.deposit) {
+    // With a real gateway the deposit is paid through POST /payments/checkout (purpose listing_deposit).
+    if (!providers.payments.charge) throw new HttpError(402, 'Pay the deposit through checkout', 'checkout_required')
+    const pay = await providers.payments.charge({ amount: q.deposit, method: input.depositMethod, purpose: 'listing_deposit', reference: String(id) })
     if (pay.status !== 'captured') throw new HttpError(402, 'Deposit payment failed', 'payment_failed')
     depositPaymentRef = pay.ref
   }
-  const { depositMethod: _d, city: _c, ...data } = input
-  return Listing.create({ ...data, _id: id, title, description, city: city._id, sellerId: user._id, status: 'pending_review', extraDeposit: deposit || undefined, depositPaymentRef })
+  return commitListing(user, input, q, id, depositPaymentRef)
 }
 
 async function boostListing(req: Request) {

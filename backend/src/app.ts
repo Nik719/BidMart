@@ -14,6 +14,7 @@ import { donationsRouter, ngosRouter } from './modules/donations'
 import { listingsRouter } from './modules/listings'
 import { meRouter } from './modules/me'
 import { ordersRouter } from './modules/orders'
+import { paymentsRouter, webhooksRouter } from './modules/payments'
 import { offersRouter, threadsRouter } from './modules/threads'
 import { uploadsRouter } from './modules/uploads'
 import { usersRouter } from './modules/users'
@@ -26,6 +27,8 @@ export function createApp() {
   app.set('trust proxy', 1) // behind one load balancer; needed for per-IP rate limits
   app.use(helmet())
   app.use(cors({ origin: corsOrigins, credentials: true }))
+  // Webhooks read the raw body to check the gateway's signature, so they come before the JSON parser.
+  app.use('/webhooks', webhooksRouter)
   app.use(express.json({ limit: '100kb' }))
   if (env.NODE_ENV !== 'test') app.use(pinoHttp({ logger }))
 
@@ -40,6 +43,7 @@ export function createApp() {
   app.use('/threads', threadsRouter)
   app.use('/offers', offersRouter)
   app.use('/orders', ordersRouter)
+  app.use('/payments', paymentsRouter)
   app.use('/me', meRouter)
   app.use('/users', usersRouter)
   app.use('/ngos', ngosRouter)

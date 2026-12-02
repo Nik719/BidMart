@@ -2,7 +2,7 @@
 
 A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for free and keep 100% of the price. Buyers negotiate in the app, pay safely, and every order is picked up, quality-checked against the listing, delivered to the door and covered by a 3-day guarantee. BidMart never holds stock.
 
-> **Status:** the web app runs on the API (`backend`, multi-city): OTP login, a city picker for the 20 launch cities, listings with photo upload, live chat and offers over Socket.IO, managed orders, wallet, points, donations and the ops console. Payments, SMS and KYC are still simulated behind interfaces. See [backend/README.md](backend/README.md).
+> **Status:** the web app runs on the API (`backend`, multi-city): OTP login, a city picker for the 20 launch cities, listings with photo upload, live chat and offers over Socket.IO, managed orders, wallet, points, donations and the ops console. Payments (Razorpay), SMS OTP (MSG91), KYC (Aadhaar via DigiLocker, Cashfree) and photo storage (S3/R2) have real adapters, switched on by env; the mocks stay the default for local development. See [backend/README.md](backend/README.md).
 
 ## Features
 
@@ -20,7 +20,7 @@ A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for
 - The seller is paid only when the guarantee ends; then both sides earn points and the buyer can review
 
 **Selling**
-- One-time verification (mock KYC), photo upload with "no contact details on photos" rule, category-specific detail fields
+- One-time verification (Aadhaar via DigiLocker; mock in development), photo upload with "no contact details on photos" rule, category-specific detail fields
 - 3 free listings a month, then a ₹19 deposit refunded when the item sells
 - Option to cover the buyer's fee for a "Free protection" tag; live payout preview
 - My listings with status, new-offer counts and 7-day boosts paid with points

@@ -25,6 +25,7 @@ export function selfUser(u: UserDoc) {
     address: u.address,
     bankAdded: !!u.payout?.method,
     payout: u.payout?.method ? { method: u.payout.method, masked: u.payout.masked } : undefined,
+    kyc: { status: u.kyc?.status ?? 'none', reason: u.kyc?.reason ?? undefined },
     roles: u.roles,
     opsCities: u.opsCities,
     isAdmin: u.roles.includes('ops') || u.roles.includes('admin'),

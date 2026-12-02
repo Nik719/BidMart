@@ -9,7 +9,11 @@ export const ORDER_STATUSES = [
 
 const eventSchema = new Schema({ status: { type: String, enum: ORDER_STATUSES, required: true }, at: { type: Date, default: Date.now }, note: String, by: String }, { _id: false })
 const qcSchema = new Schema({ item: { type: String, required: true }, pass: { type: Boolean, required: true }, note: String }, { _id: false })
-const moneyMoveSchema = new Schema({ amount: Number, to: { type: String, enum: ['wallet', 'source', 'bank'] }, ref: String, reason: String, at: { type: Date, default: Date.now } }, { _id: false })
+// `status` is filled in by gateway webhooks (refund.processed, payout.processed / reversed / failed).
+const moneyMoveSchema = new Schema(
+  { amount: Number, to: { type: String, enum: ['wallet', 'source', 'bank'] }, ref: String, reason: String, at: { type: Date, default: Date.now }, status: String, failure: String },
+  { _id: false },
+)
 
 const orderSchema = new Schema(
   {

@@ -5,7 +5,8 @@ import type { ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Button, Card, Field, FormError, inputCls, Loading, PageTitle } from '../components/ui'
-import { api } from '../lib/api'
+import { ApiError, api } from '../lib/api'
+import { payWithGateway } from '../lib/gateway'
 import { CATEGORIES, CONDITIONS } from '../lib/categories'
 import { uploadPhoto } from '../lib/photos'
 import { useResource } from '../lib/useResource'
@@ -49,6 +50,24 @@ export default function Sell() {
   const [verifying, setVerifying] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+
+  // Back from DigiLocker (or reopened while a check is pending): fetch the result.
+  const kycPending = me?.kyc?.status === 'pending'
+  useEffect(() => {
+    if (!kycPending) return
+    let stop = false
+    let tries = 0
+    const poll = async () => {
+      await api.refreshKyc().catch(() => undefined)
+      await refreshMe().catch(() => undefined)
+      // DigiLocker can take a few seconds to hand over the document.
+      if (!stop && ++tries < 5) setTimeout(() => void poll(), 3000)
+    }
+    void poll()
+    return () => {
+      stop = true
+    }
+  }, [kycPending, refreshMe])
 
   // Default the area to the seller's own, when it belongs to this city.
   useEffect(() => {
@@ -97,7 +116,7 @@ export default function Sell() {
     setSubmitting(true)
     setError('')
     try {
-      await api.createListing({
+      const input = {
         title: title.trim(),
         category,
         price: priceNum,
@@ -110,7 +129,16 @@ export default function Sell() {
         photos: uploaded.map((p) => p.url!),
         billAvailable: bill,
         sellerCoversFee: coverFee,
-      })
+      }
+      // The extra-listing deposit is paid in the gateway's window; the listing is created once it's paid.
+      const viaGateway = () => payWithGateway({ purpose: 'listing_deposit', listing: input }, 'upi')
+      if (deposit) await viaGateway()
+      else
+        await api.createListing(input).catch((e: unknown) => {
+          // The month's free listings ran out in another tab: pay the deposit after all.
+          if (e instanceof ApiError && e.code === 'checkout_required') return viaGateway()
+          throw e
+        })
       nav('/selling?new=1')
     } catch (e) {
       setError((e as Error).message)
@@ -128,7 +156,7 @@ export default function Sell() {
             <BadgeCheck className="h-5 w-5 text-brand-600" /> Phone number verified
           </p>
           <p className="flex items-center gap-2 text-sm text-stone-600">
-            <ShieldCheck className="h-5 w-5" /> ID check and selfie match through our KYC partner
+            <ShieldCheck className="h-5 w-5" /> Aadhaar check through DigiLocker
           </p>
           <Button
             className="w-full"
@@ -138,7 +166,9 @@ export default function Sell() {
               setVerifying(true)
               setError('')
               try {
-                await api.verifyKyc()
+                const r = await api.verifyKyc()
+                // Real KYC: the seller consents in DigiLocker, which brings them back to /sell?kyc=return.
+                if (r.kycRedirectUrl) return void window.location.assign(r.kycRedirectUrl)
                 await refreshMe()
               } catch (e) {
                 setError((e as Error).message)
@@ -147,10 +177,11 @@ export default function Sell() {
               }
             }}
           >
-            {verifying ? 'Verifying…' : 'Verify now'}
+            {verifying ? 'Verifying…' : me.kyc?.status === 'rejected' ? 'Try again' : 'Verify with DigiLocker'}
           </Button>
-          <FormError error={error} />
-          <p className="text-xs text-stone-500">Test mode: ID checks are simulated and no documents are uploaded.</p>
+          {me.kyc?.status === 'pending' && <p className="text-sm text-stone-600">Checking your DigiLocker result…</p>}
+          <FormError error={error || (me.kyc?.status === 'rejected' ? (me.kyc.reason ?? 'Verification did not go through.') : '')} />
+          <p className="text-xs text-stone-500">You sign in to DigiLocker (Government of India) and agree to share your Aadhaar. BidMart keeps only your name and the last 4 digits.</p>
         </Card>
       </div>
     )

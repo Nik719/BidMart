@@ -18,7 +18,7 @@ let redis: Redis | undefined
 // Imported lazily: orders.ts imports this file, and this file needs completeOrder from orders.ts.
 const orders = () => import('../modules/orders')
 
-/** Pays out every delivered order whose guarantee has ended, and retries payouts that failed. */
+/** Pays out every delivered order whose guarantee has ended, retries payouts that failed and finishes stuck payments. */
 export async function settleDueOrders(): Promise<number> {
   const { completeOrder, payoutSeller } = await orders()
   const due = await Order.find({ status: 'delivered', settleAfter: { $lte: new Date() } }).select('_id').limit(500)
@@ -26,6 +26,9 @@ export async function settleDueOrders(): Promise<number> {
   for (const o of due) if (await completeOrder(o._id, 'system')) settled++
   const unpaid = await Order.find({ status: 'completed', payout: { $exists: true }, 'payout.ref': { $exists: false } }).limit(500)
   for (const o of unpaid) await payoutSeller(o).catch((err) => logger.error({ err, orderId: o.id }, 'payout retry failed'))
+  // Captured payments whose order was never written (crash or failed refund) are finished here.
+  const { recoverPaidIntents } = await import('../modules/payments')
+  await recoverPaidIntents()
   if (settled) logger.info({ settled }, 'guarantee window ended: sellers paid')
   return settled
 }

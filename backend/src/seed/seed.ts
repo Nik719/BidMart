@@ -7,6 +7,7 @@ import { connectDb, disconnectDb } from '../db/connect'
 import { logger } from '../lib/logger'
 import { City, Donation, Listing, Message, Ngo, Order, Otp, PointsEntry, Review, Thread, User, WalletEntry } from '../models'
 import { CITIES } from './cities'
+import { DEMO_LISTINGS, DEMO_SELLERS } from './demoListings'
 
 export async function seedCities() {
   await City.bulkWrite(CITIES.map((c) => ({ updateOne: { filter: { _id: c._id }, update: { $set: { ...c, active: true } }, upsert: true } })))
@@ -45,7 +46,31 @@ export async function seedDemo() {
 
   await WalletEntry.create({ userId: buyer!._id, amount: 99, reason: 'Delivery fee refunded: late delivery (demo)' })
   await PointsEntry.create({ userId: buyer!._id, points: 500, reason: 'Welcome demo points', expiresAt: new Date(Date.now() + 180 * 86_400_000) })
-  return { users: 6, admin: admin!.phone, ops: ops!.phone }
+
+  // More verified sellers (one or two per metro) and 50 live listings, so browse pages look lived-in.
+  const known = { ravi: ravi!, sneha: sneha!, priya: priya! } as Record<string, typeof ravi>
+  const extra = DEMO_SELLERS.filter((d) => !known[d.key])
+  const created = await User.create(
+    extra.map((d, i) => ({
+      phone: d.phone, name: d.name, city: d.city, area: d.area, kyc: { status: 'verified' as const }, payout: { method: 'upi' as const, masked: `${d.key.slice(0, 2)}••@okaxis` },
+      rating: 4.5 + ((i * 7) % 5) / 10, ratingCount: 3 + ((i * 11) % 20), salesCount: 2 + ((i * 5) % 15), replyMins: 5 + ((i * 13) % 40),
+    })),
+  )
+  extra.forEach((d, i) => (known[d.key] = created[i]!))
+  const where = Object.fromEntries(DEMO_SELLERS.map((d) => [d.key, d]))
+  await Listing.create(
+    DEMO_LISTINGS.map((l, i) => {
+      const s = where[l.seller]!
+      return {
+        sellerId: known[l.seller]!._id, city: s.city, area: s.area, pincode: s.pincode, title: l.title, category: l.category, price: l.price, condition: l.condition,
+        description: l.description, details: l.details, billAvailable: !!l.bill, sellerCoversFee: !!l.coverFee, status: 'live' as const,
+        // Spread over the last ~10 days with varied views, so "newest" and "relevance" sorts both look natural.
+        views: 20 + ((i * 37) % 480), createdAt: hoursAgo(1 + ((i * 17) % 240)),
+        boostedUntil: l.boosted ? new Date(Date.now() + 72 * 3_600_000) : undefined,
+      }
+    }),
+  )
+  return { users: 6 + extra.length, listings: 5 + DEMO_LISTINGS.length, admin: admin!.phone, ops: ops!.phone }
 }
 
 async function main() {
