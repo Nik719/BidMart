@@ -2,7 +2,7 @@
 
 A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for free and keep 100% of the price. Buyers negotiate in the app, pay safely, and every order is picked up, quality-checked against the listing, delivered to the door and covered by a 3-day guarantee. BidMart never holds stock.
 
-> **Status:** the web app runs on the API (`apps/api`, multi-city): OTP login, a city picker for the 20 launch cities, listings with photo upload, live chat and offers over Socket.IO, managed orders, wallet, points, donations and the ops console. Payments, SMS and KYC are still simulated behind interfaces. See [apps/api/README.md](apps/api/README.md).
+> **Status:** the web app runs on the API (`backend`, multi-city): OTP login, a city picker for the 20 launch cities, listings with photo upload, live chat and offers over Socket.IO, managed orders, wallet, points, donations and the ops console. Payments, SMS and KYC are still simulated behind interfaces. See [backend/README.md](backend/README.md).
 
 ## Features
 
@@ -48,43 +48,69 @@ A managed consumer-to-consumer marketplace for pre-owned goods. Sellers list for
 | UI | React 19, TypeScript, Vite, Tailwind CSS v4, lucide-react icons |
 | Routing | React Router (lazy-loaded routes) |
 | i18n | i18next (English, Hindi) |
-| Data | Typed API client (`apps/web/src/lib/api.ts`); session, city and the Socket.IO connection in `store/AppStore.tsx`; each page loads its own data |
-| Business rules | `packages/shared`: fees, limits, points, contact masking, order state machine; used by both the web app and the API |
-| API | Express 5, TypeScript, MongoDB (Mongoose, transactions), BullMQ on Redis, Socket.IO, zod; see `apps/api/README.md` |
+| Data | Typed API client (`frontend/src/lib/api.ts`); session, city and the Socket.IO connection in `store/AppStore.tsx`; each page loads its own data |
+| Business rules | `shared`: fees, limits, points, contact masking, order state machine; used by both the web app and the API |
+| API | Express 5, TypeScript, MongoDB (Mongoose, transactions), BullMQ on Redis, Socket.IO, zod; see `backend/README.md` |
 | Hosting | Static build; `public/_redirects` for SPA routing on Cloudflare Pages or Netlify |
 
 ```
-packages/
-  shared/         business rules, QC checklists, order state machine, domain types (used by web and api)
-apps/
-  api/            Express + MongoDB + BullMQ + Socket.IO API (see apps/api/README.md)
-  web/            React front end
-    src/
-      components/ Layout, ListingCard, OrderTimeline, Trust, ui
-      lib/        API client, socket, photo resize/upload, rules, formatting, categories
-      pages/      Home, Browse, ItemDetail, Checkout, Orders, OrderDetail,
+frontend/         React web app (Vite). Talks to the backend only over HTTP and Socket.IO.
+  src/
+    components/   Layout, ListingCard, OrderTimeline, Trust, ui
+    lib/          API client, socket, photo resize/upload, rules, formatting, categories
+    pages/        Home, Browse, ItemDetail, Checkout, Orders, OrderDetail,
                   Chats, Sell, MyListings, Account, WalletPoints, Donate, Ops …
-      store/      AppStore (session, city, live updates)
+    store/        AppStore (session, city, live updates)
+backend/          Express + MongoDB + BullMQ + Socket.IO API (see backend/README.md)
+shared/           business rules, QC checklists, order state machine, domain types
+                  (the only code both sides use, so fees and rules can't drift apart)
 ```
+
+The frontend and backend are separate apps: each has its own `package.json`, its own scripts,
+its own `.env`, and is built and deployed on its own. `npm install` at the repo root installs
+both (npm workspaces) and links `shared` into each.
 
 ## Run locally
 
+Requires Node 20+. Install once from the repo root:
+
 ```bash
 npm install
-cp apps/api/.env.example apps/api/.env
-npm run seed -- --demo   # 20 cities + demo accounts (needs MongoDB, see apps/api/README.md)
-npm run dev:api          # API on http://localhost:4000
-npm run dev              # web on http://localhost:5173 (proxies /api to the API)
-npm run build            # type-check + production build (web and api)
-npm test                 # API tests
 ```
 
-Requires Node 20+. Sign in with a demo number (buyer `9000000001`, seller `9000000002`, ops `9000000005`) and code `123456`;
-the login page lists them in development. In production set `VITE_API_URL` for the web build (see `apps/web/.env.example`).
+### Backend (API on http://localhost:4000)
+
+Needs MongoDB (as a replica set) and Redis; see [backend/README.md](backend/README.md).
+
+```bash
+cd backend
+cp .env.example .env
+npm run seed -- --demo   # 20 cities + demo accounts
+npm run dev              # start the API
+npm test                 # API tests
+npm run build            # production build into backend/dist
+```
+
+### Frontend (web on http://localhost:5173)
+
+```bash
+cd frontend
+npm run dev              # proxies /api to the backend on :4000
+npm run build            # type-check + production build into frontend/dist
+npm run lint
+```
+
+In production set `VITE_API_URL` for the frontend build (see `frontend/.env.example`).
+
+Shortcuts from the repo root also work: `npm run dev` (frontend), `npm run dev:api` (backend),
+`npm run build`, `npm test`, `npm run seed -- --demo`.
+
+Sign in with a demo number (buyer `9000000001`, seller `9000000002`, ops `9000000005`) and code `123456`;
+the login page lists them in development.
 
 ## API
 
-Built in `apps/api` following the original plan (Node + Express + TypeScript, MongoDB, Redis/BullMQ, Socket.IO), with every city's data kept separate so the marketplace can launch in all major cities. The full action-to-endpoint table, run steps and design notes are in [apps/api/README.md](apps/api/README.md).
+Built in `backend` following the original plan (Node + Express + TypeScript, MongoDB, Redis/BullMQ, Socket.IO), with every city's data kept separate so the marketplace can launch in all major cities. The full action-to-endpoint table, run steps and design notes are in [backend/README.md](backend/README.md).
 
 ## Previous version
 

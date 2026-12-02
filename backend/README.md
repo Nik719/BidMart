@@ -2,7 +2,7 @@
 
 Express 5 + TypeScript + MongoDB (Mongoose) + BullMQ + Socket.IO, following the README's API plan.
 Business rules (fees, caps, points, masking), the QC checklists and the order state machine come from
-`packages/shared`, the same code the web app uses, so the two can't drift apart.
+`shared`, the same code the web app uses, so the two can't drift apart.
 
 ## Run locally
 
@@ -14,11 +14,13 @@ docker run -d --name bidmart-mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_i
 docker exec bidmart-mongo mongosh --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
 docker run -d --name bidmart-redis -p 6379:6379 redis:7
 
-cp apps/api/.env.example apps/api/.env
-npm install
-npm run seed -- --demo     # 20 launch cities + demo users/listings (from the repo root)
-npm run dev:api            # http://localhost:4000
+npm install                # once, from the repo root (installs backend, frontend and shared)
+cd backend
+cp .env.example .env
+npm run seed -- --demo     # 20 launch cities + demo users/listings
+npm run dev                # http://localhost:4000
 npm test                   # API tests against the local MongoDB (TEST_MONGO_URL to override)
+npm run build && npm start # production build and run
 ```
 
 Demo logins (code `123456` while `DEMO_OTP` is set): buyer `9000000001`, sellers `9000000002`
@@ -27,7 +29,7 @@ Demo logins (code `123456` while `DEMO_OTP` is set): buyer `9000000001`, sellers
 ## Layout
 
 ```
-apps/api/src/
+backend/src/
   config/env.ts        env validation (fails fast on bad config)
   db/                  connection, withTxn() transaction helper
   models/              Mongoose schemas + indexes (City, User, Listing, Thread/Message, Order, ledgers, Review, Ngo/Donation, Otp)
@@ -42,7 +44,7 @@ apps/api/src/
 
 ## Endpoints
 
-Store action in `apps/web/src/store/AppStore.tsx` → endpoint. 🔒 = needs `Authorization: Bearer <token>`.
+Store action in `frontend/src/store/AppStore.tsx` → endpoint. 🔒 = needs `Authorization: Bearer <token>`.
 
 | Front-end action | Endpoint |
 |---|---|
@@ -75,7 +77,7 @@ Store action in `apps/web/src/store/AppStore.tsx` → endpoint. 🔒 = needs `Au
 | Ops console | 🔒 ops `GET /admin/listings?status=&city=`, `PATCH /admin/listings/:id` `{ approve, reason }`, `GET /admin/orders?status=&city=`, `GET /admin/donations` |
 | city and staff setup | 🔒 admin `PUT /admin/cities/:id`, `PATCH /admin/users/:id/roles` `{ roles, opsCities }` |
 
-Who may move an order where is the table in `packages/shared/src/orderFlow.ts`.
+Who may move an order where is the table in `shared/src/orderFlow.ts`.
 
 **Socket.IO** (same origin, `auth: { token }`): every user is in `user:<id>` and gets `order:updated` and
 `thread:updated`; emit `thread:join` with a thread id (ack `true` if you're a member) to receive `message` events.

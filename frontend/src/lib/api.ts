@@ -1,4 +1,4 @@
-// Typed client for the BidMart API (apps/api). Every call returns the API's JSON or throws ApiError.
+// Typed client for the BidMart API (backend). Every call returns the API's JSON or throws ApiError.
 // Base URL: VITE_API_URL, else "/api", which the Vite dev server proxies to http://localhost:4000.
 import type { Category, ChatMessage, City, Condition, Donation, Listing, Ngo, Order, OrderStatus, QcCheck, Review, Thread, User } from '../types'
 

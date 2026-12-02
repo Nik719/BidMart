@@ -4,16 +4,19 @@
   "version": "2.0.0",
   "description": "BidMart: managed C2C marketplace for pre-owned goods (React + Vite front end, Express + MongoDB API)",
   "workspaces": [
-    "packages/*",
-    "apps/*"
+    "shared",
+    "backend",
+    "frontend"
   ],
   "scripts": {
-    "dev": "npm run dev -w apps/web",
-    "dev:api": "npm run dev -w apps/api",
-    "build": "npm run build -w apps/web && npm run build -w apps/api",
-    "lint": "npm run lint -w apps/web",
-    "preview": "npm run preview -w apps/web",
-    "test": "npm test -w apps/api",
-    "seed": "npm run seed -w apps/api --"
+    "dev": "npm run dev -w frontend",
+    "dev:api": "npm run dev -w backend",
+    "build": "npm run build -w frontend && npm run build -w backend",
+    "build:frontend": "npm run build -w frontend",
+    "build:backend": "npm run build -w backend",
+    "lint": "npm run lint -w frontend",
+    "preview": "npm run preview -w frontend",
+    "test": "npm test -w backend",
+    "seed": "npm run seed -w backend --"
   }
 }
